@@ -4,8 +4,8 @@ chcp 65001 >nul
 echo ========================================================
 echo    ĐANG KHỞI ĐỘNG HỆ THỐNG KHẢO THÍ EXAMGUARD (YOLOV8)
 echo ========================================================
-echo [1/4] Đang khởi chạy YOLOv8 AI Service (Cổng 5001)...
-start "ExamGuard - YOLOv8 AI Service (Port 5001)" cmd /k "python server/ai_service/yolo_service.py"
+echo [1/4] Đang khởi chạy YOLO26 AI Service (Cổng 8000)...
+start "ExamGuard - YOLO26 AI Service (Port 8000)" cmd /k "python ai-service/main.py"
 
 timeout /t 2 >nul
 

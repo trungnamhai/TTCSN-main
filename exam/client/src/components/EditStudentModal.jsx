@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { apiRequest } from '../services/api';
 import './EditStudentModal.css';
 
@@ -13,6 +13,9 @@ export default function EditStudentModal({
   const [email, setEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [profileImageUrl, setProfileImageUrl] = useState('');
+  const [faceLoading, setFaceLoading] = useState(false);
+  const faceFileInputRef = useRef(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -22,6 +25,7 @@ export default function EditStudentModal({
     if (student && isOpen) {
       setFullName(student.full_name || '');
       setEmail(student.email || '');
+      setProfileImageUrl(student.profile_image_url || '');
       setNewPassword('');
       setError('');
       setSuccess('');
@@ -29,6 +33,81 @@ export default function EditStudentModal({
   }, [student, isOpen]);
 
   if (!isOpen || !student) return null;
+
+  const handleFaceFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setSuccess('');
+
+    if (!file.type.startsWith('image/')) {
+      setError('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WEBP).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setError('Dung lượng ảnh hồ sơ quá lớn (tối đa 4MB).');
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const imageBase64 = String(reader.result || '');
+      setFaceLoading(true);
+      try {
+        const res = await apiRequest(`/teacher/students/${student.id}/face-profile`, {
+          method: 'PUT',
+          token,
+          body: { imageBase64 }
+        });
+        const newUrl = res?.profile_image_url || '';
+        setProfileImageUrl(newUrl);
+        setSuccess(res?.message || 'Đã cập nhật ảnh hồ sơ khuôn mặt sinh viên!');
+        if (onStudentUpdated) {
+          onStudentUpdated({
+            ...student,
+            full_name: fullName.trim() || student.full_name,
+            email: email.trim(),
+            profile_image_url: newUrl
+          });
+        }
+      } catch (err) {
+        setError(err.message || 'Không thể cập nhật ảnh hồ sơ khuôn mặt.');
+      } finally {
+        setFaceLoading(false);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleResetFaceProfile = async () => {
+    setError('');
+    setSuccess('');
+    setFaceLoading(true);
+    try {
+      const res = await apiRequest(`/teacher/students/${student.id}/face-profile`, {
+        method: 'PUT',
+        token,
+        body: { reset: true }
+      });
+      setProfileImageUrl('');
+      setSuccess(res?.message || 'Đã đặt lại ảnh hồ sơ. Sinh viên sẽ được yêu cầu chụp lại khi đăng nhập.');
+      if (onStudentUpdated) {
+        onStudentUpdated({
+          ...student,
+          full_name: fullName.trim() || student.full_name,
+          email: email.trim(),
+          profile_image_url: null
+        });
+      }
+    } catch (err) {
+      setError(err.message || 'Không thể đặt lại ảnh hồ sơ khuôn mặt.');
+    } finally {
+      setFaceLoading(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -81,7 +160,8 @@ export default function EditStudentModal({
         onStudentUpdated({
           ...student,
           full_name: trimmedName,
-          email: trimmedEmail
+          email: trimmedEmail,
+          profile_image_url: profileImageUrl || null
         });
       }
 
@@ -228,6 +308,53 @@ export default function EditStudentModal({
               onChange={(e) => setEmail(e.target.value)}
               placeholder="example@student.edu.vn"
             />
+          </div>
+
+          <div className="esm-form-group">
+            <label className="esm-label">Ảnh hồ sơ khuôn mặt (Chỉ Giảng viên được thay đổi)</label>
+            <div className="esm-face-box">
+              {profileImageUrl ? (
+                <img
+                  src={profileImageUrl}
+                  alt={`Ảnh hồ sơ ${student.full_name}`}
+                  className="esm-face-thumb"
+                />
+              ) : (
+                <div className="esm-face-empty">Chưa cập nhật</div>
+              )}
+              <div className="esm-face-meta">
+                <span className={`esm-face-badge ${profileImageUrl ? 'ok' : 'warn'}`}>
+                  {profileImageUrl ? 'Đã có ảnh hồ sơ' : 'Chờ SV chụp lần đầu'}
+                </span>
+                <div className="esm-face-actions">
+                  <input
+                    ref={faceFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={handleFaceFileChange}
+                  />
+                  <button
+                    type="button"
+                    className="esm-face-btn primary"
+                    onClick={() => faceFileInputRef.current?.click()}
+                    disabled={faceLoading || loading}
+                  >
+                    {faceLoading ? 'Đang xử lý...' : profileImageUrl ? 'Thay đổi ảnh hồ sơ' : 'Tải ảnh hồ sơ'}
+                  </button>
+                  {profileImageUrl && (
+                    <button
+                      type="button"
+                      className="esm-face-btn danger"
+                      onClick={handleResetFaceProfile}
+                      disabled={faceLoading || loading}
+                    >
+                      Đặt lại để SV chụp lại
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="esm-form-group">

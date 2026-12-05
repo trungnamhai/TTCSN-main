@@ -306,13 +306,17 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       };
       setViolations((prev) => [item, ...prev]);
 
+      // Khi thoát tab / mất tiêu điểm / thoát toàn màn hình thì KHÔNG chụp lại ảnh
+      const skipSnapshotTypes = new Set(['TAB_SWITCH', 'WINDOW_BLUR', 'FULLSCREEN_EXIT']);
       let evidenceImageBase64 = null;
-      try {
-        if (videoRef.current && videoRef.current.readyState >= 2) {
-          evidenceImageBase64 = captureLiveThumbnail(videoRef.current, 640, 0.78);
+      if (!skipSnapshotTypes.has(violationType)) {
+        try {
+          if (videoRef.current && videoRef.current.readyState >= 2) {
+            evidenceImageBase64 = captureLiveThumbnail(videoRef.current, 640, 0.78);
+          }
+        } catch {
+          // ignore capture error
         }
-      } catch {
-        // ignore capture error
       }
 
       try {
@@ -332,13 +336,19 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     [authData.token, attempt, session.session_id, submitResult]
   );
 
-  useAntiCheat({
-    enabled: !submitResult && !loading && !forceTerminatedData,
-    onViolation: handleViolation
+  const [securityAlert, setSecurityAlert] = useState(null);
+  const examActive = !submitResult && !loading && !forceTerminatedData;
+
+  const { isFullscreen, enterFullscreen } = useAntiCheat({
+    enabled: examActive,
+    onViolation: handleViolation,
+    onSecurityAlert: (alertObj) => setSecurityAlert(alertObj)
   });
 
-  // 1. Phân tích AI sinh trắc học & chống thi hộ (chạy định kỳ mỗi 2 giây để giữ CPU máy thí sinh luôn mát)
+  // 1. Phân tích AI sinh trắc học & chống thi hộ
   const lastFaceWarningRef = useRef(0);
+  const noFaceStartRef = useRef(null);
+  const lastNoFaceAlertRef = useRef(0);
   const [faceStatus, setFaceStatus] = useState('Đang quét khuôn mặt AI...');
   const refSigRef = useRef(null);
   const latestAiResultRef = useRef({
@@ -370,57 +380,91 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
     let isMounted = true;
-    const aiInterval = setInterval(async () => {
-      if (!videoRef.current || videoRef.current.readyState < 2) return;
-      try {
-        let refSig = getReferenceSignature();
-        const analysis = await analyzeRealFrame(videoRef.current, refSig);
-        if (!isMounted) return;
+    let timerId = null;
 
-        latestAiResultRef.current = analysis;
+    const runAiStep = async () => {
+      if (!isMounted) return;
+      if (videoRef.current && videoRef.current.readyState >= 2) {
+        try {
+          let refSig = getReferenceSignature();
+          const analysis = await analyzeRealFrame(videoRef.current, refSig);
+          if (!isMounted) return;
 
-        // Nếu chưa có baseline signature, lấy khung hình hợp lệ đầu tiên làm khuôn mặt gốc
-        if (!refSig && analysis.faceSignature && analysis.status === 'OK') {
-          refSigRef.current = analysis.faceSignature;
-          sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
-        }
+          latestAiResultRef.current = analysis;
 
-        if (analysis.status === 'VIOLATION') {
-          setFaceStatus(analysis.message);
-          const now = Date.now();
-          // Tránh spam dồn dập, cảnh báo cách nhau ít nhất 5 giây
-          if (now - lastFaceWarningRef.current > 5000) {
-            lastFaceWarningRef.current = now;
-            handleViolation(analysis.violationType, analysis.message);
+          // Nếu chưa có baseline signature, lấy khung hình hợp lệ đầu tiên làm khuôn mặt gốc
+          if (!refSig && analysis.faceSignature && analysis.status === 'OK') {
+            refSigRef.current = analysis.faceSignature;
+            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
           }
-        } else {
-          setFaceStatus(analysis.message || 'Khuôn mặt hợp lệ (Đúng thí sinh)');
+
+          if (analysis.status === 'VIOLATION') {
+            if (analysis.violationType === 'NO_FACE') {
+              // Chỉ cảnh báo vi phạm khi thí sinh vắng mặt trong khung hình quá 10 giây
+              const now = Date.now();
+              if (!noFaceStartRef.current) {
+                noFaceStartRef.current = now;
+              }
+              const absentSec = Math.floor((now - noFaceStartRef.current) / 1000);
+              if (absentSec < 10) {
+                setFaceStatus(`Chưa phát hiện khuôn mặt (${absentSec}s/10s) — Vui lòng quay lại khung hình!`);
+              } else {
+                const msg = `Cảnh báo vi phạm: Thí sinh vắng mặt khỏi khung hình quá 10 giây (${absentSec}s)!`;
+                setFaceStatus(msg);
+                if (now - lastNoFaceAlertRef.current >= 10000) {
+                  lastNoFaceAlertRef.current = now;
+                  handleViolation('NO_FACE', msg);
+                  setSecurityAlert({
+                    type: 'NO_FACE',
+                    message: msg,
+                    time: new Date().toLocaleTimeString('vi-VN')
+                  });
+                }
+              }
+            } else {
+              noFaceStartRef.current = null;
+              setFaceStatus(analysis.message);
+              const now = Date.now();
+              // Tránh spam dồn dập, cảnh báo cách nhau ít nhất 4 giây
+              if (now - lastFaceWarningRef.current > 4000) {
+                lastFaceWarningRef.current = now;
+                handleViolation(analysis.violationType, analysis.message);
+              }
+            }
+          } else {
+            noFaceStartRef.current = null;
+            setFaceStatus(analysis.message || 'Khuôn mặt hợp lệ (Đúng thí sinh)');
+          }
+        } catch (err) {
+          console.warn('Lỗi phân tích AI camera:', err);
         }
-      } catch (err) {
-        console.warn('Lỗi phân tích AI camera:', err);
       }
-    }, 800); // 800ms: Quét nhận diện AI mượt mà và phản hồi nhanh gấp 2.5 lần
+      if (isMounted) {
+        timerId = setTimeout(runAiStep, 1100);
+      }
+    };
+
+    timerId = setTimeout(runAiStep, 900);
 
     return () => {
       isMounted = false;
-      clearInterval(aiInterval);
+      if (timerId) clearTimeout(timerId);
     };
-  }, [submitResult, loading, cameraActive, handleViolation, getReferenceSignature]);
+  }, [submitResult, loading, cameraActive, forceTerminatedData, handleViolation, getReferenceSignature]);
 
-  // 2. Truyền luồng webcam mượt mà (Tối ưu băng thông ~20 FPS) tới màn hình Giám thị qua Socket
+  // 2. Truyền luồng webcam mượt mà (6 FPS tối ưu CPU để không gây lag khi bấm chọn đáp án)
   useEffect(() => {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
     let animId = null;
     let lastSent = 0;
-    const intervalTarget = 1000 / 20; // 50ms = 20 FPS mượt mà chuẩn video, tiết kiệm 80% dung lượng mạng
+    const intervalTarget = 1000 / 6; // 6 FPS nhẹ CPU, vẫn mượt cho giám thị theo dõi
 
     const sendFrameLoop = (timestamp) => {
       if (timestamp - lastSent >= intervalTarget) {
         if (videoRef.current && videoRef.current.readyState >= 2) {
           try {
-            // Tối ưu kích thước 400px, chất lượng 0.68: hình ảnh sắc nét, dung lượng chỉ ~10KB/khung hình
-            const liveThumb = captureLiveThumbnail(videoRef.current, 400, 0.68);
+            const liveThumb = captureLiveThumbnail(videoRef.current, 360, 0.65);
             const ai = latestAiResultRef.current || {};
             socket.emit('student:camera_heartbeat', {
               studentCode: student.username || student.studentCode || 'SV2026001',
@@ -431,7 +475,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
               violationType: ai.violationType || null,
               faceCount: ai.faceCount || 1,
               message: ai.message || 'Đang phát camera trực tiếp',
-              fps: 20,
+              fps: 6,
               sentAt: Date.now()
             });
             lastSent = timestamp;
@@ -1295,6 +1339,66 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* LỚP KHÓA TOÀN MÀN HÌNH BẮT BUỘC TRONG SUỐT THỜI GIAN LÀM BÀI */}
+      {examActive && !isFullscreen && (
+        <div className="eg-lock-fullscreen-overlay" role="dialog" aria-modal="true">
+          <div className="eg-lock-fullscreen-card">
+            <div className="eg-lock-icon-badge">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </div>
+            <h2>Chế độ Khóa Toàn màn hình bắt buộc</h2>
+            <p>
+              Để đảm bảo tính công bằng của kỳ thi, trình duyệt phải luôn ở chế độ <strong>Toàn màn hình</strong>, khóa chuyển tab và vô hiệu hóa sao chép/dán cho đến khi bạn nộp bài.
+            </p>
+            <ul className="eg-lock-rules-mini">
+              <li>Không thoát toàn màn hình (ESC / F11) trước khi hoàn thành bài thi.</li>
+              <li>Không chuyển sang tab khác hoặc mở ứng dụng thứ 3 đè lên màn hình.</li>
+              <li>Mọi hành vi thoát màn hình / chuyển ứng dụng đều bị ghi nhận vi phạm và gửi tới Giám thị.</li>
+            </ul>
+            <button
+              type="button"
+              className="eg-btn-enter-lock"
+              onClick={enterFullscreen}
+            >
+              Vào chế độ Toàn màn hình &amp; Tiếp tục làm bài
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* HỘP THOẠI CẢNH BÁO VI PHẠM CHUYỂN TAB / ỨNG DỤNG THỨ 3 ĐÈ LÊN MÀN HÌNH */}
+      {examActive && isFullscreen && securityAlert && (
+        <div className="eg-security-alert-overlay" role="alertdialog" aria-modal="true">
+          <div className="eg-security-alert-card">
+            <div className="eg-security-alert-icon">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+            </div>
+            <h3>CẢNH BÁO VI PHẠM QUY CHẾ PHÒNG THI</h3>
+            <p className="eg-security-alert-msg">{securityAlert.message}</p>
+            <div className="eg-security-alert-meta">
+              Thời điểm ghi nhận: <strong>{securityAlert.time}</strong> · Đã ghi nhận cảnh báo tới Giám thị
+            </div>
+            <button
+              type="button"
+              className="eg-security-alert-btn"
+              onClick={() => {
+                setSecurityAlert(null);
+                if (!isFullscreen) enterFullscreen();
+              }}
+            >
+              Tôi đã hiểu, quay lại làm bài
+            </button>
           </div>
         </div>
       )}

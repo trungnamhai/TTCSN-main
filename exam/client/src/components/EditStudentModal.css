@@ -270,3 +270,106 @@
 @keyframes esmSpin {
   to { transform: rotate(360deg); }
 }
+
+.esm-face-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.esm-face-thumb {
+  width: 58px;
+  height: 58px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid #cbd5e1;
+  background: #0f172a;
+  flex-shrink: 0;
+}
+
+.esm-face-empty {
+  width: 58px;
+  height: 58px;
+  border-radius: 6px;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+  color: #64748b;
+  font-size: 11px;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.esm-face-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.esm-face-badge {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.esm-face-badge.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.esm-face-badge.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.esm-face-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.esm-face-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.esm-face-btn.primary {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.esm-face-btn.primary:hover:not(:disabled) {
+  background: #dbeafe;
+}
+
+.esm-face-btn.danger {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.esm-face-btn.danger:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
+.esm-face-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

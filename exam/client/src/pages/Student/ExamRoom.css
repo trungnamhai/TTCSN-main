@@ -1184,6 +1184,132 @@
   border-color: #86efac;
 }
 
+/* Chống bôi đen / copy nội dung trong phòng thi */
+.eg-exam-room {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Lớp khóa toàn màn hình bắt buộc */
+.eg-lock-fullscreen-overlay,
+.eg-security-alert-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.eg-lock-fullscreen-card,
+.eg-security-alert-card {
+  width: 100%;
+  max-width: 480px;
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 24px 26px;
+  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.4);
+  text-align: center;
+}
+
+.eg-lock-icon-badge {
+  width: 60px;
+  height: 60px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eg-lock-fullscreen-card h2 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.eg-lock-fullscreen-card p {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.eg-lock-rules-mini {
+  text-align: left;
+  margin: 0 0 18px;
+  padding: 12px 14px 12px 28px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.55;
+}
+
+.eg-security-alert-card {
+  border-top: 4px solid #dc2626;
+}
+
+.eg-security-alert-icon {
+  width: 60px;
+  height: 60px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eg-security-alert-card h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #b91c1c;
+}
+
+.eg-security-alert-msg {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #1e293b;
+  line-height: 1.5;
+}
+
+.eg-security-alert-meta {
+  font-size: 12px;
+  color: #64748b;
+  padding: 8px 10px;
+  background: #fef2f2;
+  border-radius: 6px;
+  margin-bottom: 16px;
+}
+
+.eg-security-alert-btn {
+  width: 100%;
+  min-height: 42px;
+  border: none;
+  border-radius: 8px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.eg-security-alert-btn:hover {
+  background: #b91c1c;
+}
+
 /* Dialog hỗ trợ kỹ thuật / Xin vào lại phòng thi */
 .eg-support-modal-card {
   max-width: 600px !important;

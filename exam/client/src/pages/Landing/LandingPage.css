@@ -67,9 +67,9 @@
 }
 
 .eg-landing-container {
-  max-width: 1220px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 0 20px;
   box-sizing: border-box;
 }
 
@@ -89,11 +89,11 @@
 }
 
 .eg-header-inner {
-  height: 68px;
+  height: 58px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   white-space: nowrap;
   flex-wrap: nowrap;
 }
@@ -102,7 +102,7 @@
 .eg-brand-group {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -111,15 +111,15 @@
   align-items: center;
   justify-content: center;
   background: #ffffff;
-  padding: 4px 10px;
-  border-radius: 7px;
+  padding: 3px 8px;
+  border-radius: 6px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-  height: 38px;
+  height: 32px;
   box-sizing: border-box;
 }
 
 .eg-brand-logo {
-  height: 28px;
+  height: 22px;
   width: auto;
   object-fit: contain;
   display: block;
@@ -132,7 +132,7 @@
 }
 
 .eg-brand-title {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
   color: #ffffff;
   letter-spacing: -0.01em;
@@ -140,7 +140,7 @@
 }
 
 .eg-brand-subtitle {
-  font-size: 11.5px;
+  font-size: 11px;
   color: #94a3b8;
   font-weight: 500;
 }
@@ -149,7 +149,7 @@
 .eg-header-nav {
   display: flex;
   align-items: center;
-  gap: 26px;
+  gap: 22px;
   white-space: nowrap;
   flex-wrap: nowrap;
   margin: 0;
@@ -157,7 +157,7 @@
 }
 
 .eg-nav-link {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   color: #cbd5e1;
   text-decoration: none;
@@ -191,8 +191,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 14px;
-  font-size: 13px;
+  padding: 6px 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #f1f5f9;
   background: rgba(255, 255, 255, 0.08);
@@ -214,8 +214,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 16px;
-  font-size: 13px;
+  padding: 6px 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #ffffff;
   background: var(--eg-lp-primary);
@@ -310,7 +310,7 @@
    2. HERO SECTION
    ========================================================================== */
 .eg-hero-section {
-  padding: 84px 0 108px;
+  padding: 48px 0 60px;
 }
 
 .eg-hero-grid {
@@ -321,7 +321,7 @@
 .eg-hero-content {
   display: flex;
   flex-direction: column;
-  gap: 28px; /* Tăng khoảng cách chiều dọc thoáng đãng, không bị dính chữ */
+  gap: 18px;
   width: 100%;
 }
 
@@ -331,68 +331,68 @@
 }
 
 .eg-hero-grid.is-auth-closed .eg-hero-content {
-  max-width: 860px;
+  max-width: 720px;
   width: 100%;
   margin: 0 auto;
-  gap: 28px;
+  gap: 18px;
 }
 
 /* Khi nhấn đăng nhập: Co nội dung sang bên trái, hiển thị ô đăng nhập bên phải */
 .eg-hero-grid.is-auth-open {
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(360px, 0.82fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
   align-items: center;
-  gap: 36px;
+  gap: 28px;
   width: 100%;
-  max-width: 1240px;
+  max-width: 1080px;
   margin: 0 auto;
 }
 
 .eg-hero-grid.is-auth-open .eg-hero-content {
   max-width: 100%;
-  gap: 20px;
+  gap: 15px;
   animation: egShrinkLeft 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .eg-hero-grid.is-auth-open .eg-hero-title {
-  font-size: 29px;
+  font-size: 24px;
   line-height: 1.25;
 }
 
 .eg-hero-grid.is-auth-open .eg-hero-desc {
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.5;
 }
 
 .eg-hero-grid.is-auth-open .eg-stat-card {
-  padding: 10px 12px;
+  padding: 8px 11px;
 }
 
 .eg-hero-grid.is-auth-open .eg-stat-num {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .eg-hero-grid.is-auth-open .eg-stat-lbl {
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .eg-hero-grid.is-auth-open .eg-hero-features-list {
-  gap: 8px;
+  gap: 7px;
 }
 
 .eg-hero-grid.is-auth-open .eg-hf-item {
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .eg-hero-grid.is-auth-open .eg-hero-cta-row {
-  margin-top: 6px;
+  margin-top: 4px;
   gap: 10px;
 }
 
 .eg-hero-grid.is-auth-open .eg-btn-cta-student,
 .eg-hero-grid.is-auth-open .eg-btn-cta-teacher {
-  padding: 10px 18px;
-  font-size: 13.5px;
+  padding: 9px 16px;
+  font-size: 13px;
 }
 
 .eg-btn-cta-student.is-active-focus {
@@ -431,16 +431,16 @@
 .eg-institution-badge {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   align-self: flex-start;
-  padding: 6px 14px;
+  padding: 4px 12px;
   background: rgba(15, 23, 42, 0.92);
   border: 1px solid rgba(147, 197, 253, 0.65);
-  border-radius: 24px;
+  border-radius: 20px;
   color: #ffffff;
-  font-size: 13.5px;
-  font-weight: 700;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
   letter-spacing: 0.01em;
 }
 
@@ -451,18 +451,19 @@
 
 .eg-hero-title {
   margin: 0;
-  font-size: 36px;
+  font-size: 28px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 1.28;
   color: #ffffff;
   letter-spacing: -0.015em;
+  text-wrap: balance;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8), 0 1px 4px rgba(0, 0, 0, 0.9);
 }
 
 .eg-hero-desc {
   margin: 0;
-  font-size: 15.5px;
-  line-height: 1.7;
+  font-size: 14px;
+  line-height: 1.6;
   color: #e2e8f0;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.75);
 }
@@ -477,33 +478,33 @@
 .eg-hero-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-  margin-top: 6px;
-  margin-bottom: 4px;
+  gap: 12px;
+  margin-top: 2px;
+  margin-bottom: 2px;
 }
 
 .eg-stat-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px 16px;
+  gap: 3px;
+  padding: 10px 14px;
   background: rgba(15, 23, 42, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 8px;
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
 }
 
 .eg-stat-num {
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
   color: #93c5fd;
   line-height: 1.2;
 }
 
 .eg-stat-lbl {
-  font-size: 12px;
+  font-size: 11.5px;
   color: #cbd5e1;
   line-height: 1.35;
 }
@@ -512,16 +513,16 @@
 .eg-hero-features-list {
   display: flex;
   flex-direction: column;
-  gap: 15px;
-  margin-top: 6px;
+  gap: 9px;
+  margin-top: 2px;
 }
 
 .eg-hf-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 14.5px;
-  line-height: 1.5;
+  gap: 9px;
+  font-size: 13.5px;
+  line-height: 1.45;
   color: #f1f5f9;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
 }
@@ -530,8 +531,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: rgba(16, 185, 129, 0.2);
   color: #34d399;
@@ -543,44 +544,44 @@
 .eg-hero-cta-row {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-top: 10px;
+  gap: 12px;
+  margin-top: 4px;
   flex-wrap: wrap;
 }
 
 .eg-btn-cta-student {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 13px 26px;
-  font-size: 15px;
+  gap: 8px;
+  padding: 10px 20px;
+  font-size: 13.5px;
   font-weight: 700;
   color: #ffffff;
   background: var(--eg-lp-primary);
   border: 1px solid #3b82f6;
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
   transition: all 0.2s ease;
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.38);
 }
 
 .eg-btn-cta-student:hover {
   background: var(--eg-lp-primary-hover);
   transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.5);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.48);
 }
 
 .eg-btn-cta-teacher {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 13px 24px;
-  font-size: 15px;
+  gap: 8px;
+  padding: 10px 18px;
+  font-size: 13.5px;
   font-weight: 600;
   color: #f1f5f9;
   background: rgba(15, 23, 42, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
   transition: all 0.2s ease;
   -webkit-backdrop-filter: blur(8px);
@@ -608,9 +609,9 @@
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.85);
-  border-radius: 12px;
-  padding: 26px 22px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  padding: 20px 18px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.32);
   color: #0f172a;
   box-sizing: border-box;
 }
@@ -642,21 +643,21 @@
 }
 
 .eg-portal-header {
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   text-align: left;
 }
 
 .eg-portal-badge {
   display: inline-block;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #1d4ed8;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 
 .eg-portal-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 700;
   color: #0f172a;
   line-height: 1.3;
@@ -666,16 +667,16 @@
 .eg-portal-tabs {
   display: flex;
   background: #f1f5f9;
-  padding: 4px;
-  border-radius: 8px;
-  gap: 4px;
-  margin-bottom: 20px;
+  padding: 3px;
+  border-radius: 7px;
+  gap: 3px;
+  margin-bottom: 14px;
 }
 
 .eg-portal-tab {
   flex: 1;
-  padding: 7px 8px;
-  font-size: 13px;
+  padding: 6px 7px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #64748b;
   background: transparent;
@@ -755,8 +756,8 @@
 
 .eg-input {
   width: 100%;
-  padding: 10px 12px;
-  font-size: 14px;
+  padding: 8px 11px;
+  font-size: 13.5px;
   color: #0f172a;
   background: #f8fafc;
   border: 1px solid #cbd5e1;
@@ -774,8 +775,8 @@
 
 .eg-btn-submit {
   width: 100%;
-  padding: 11px 16px;
-  font-size: 14px;
+  padding: 9px 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: #ffffff;
   background: #1d4ed8;
@@ -838,30 +839,30 @@
    3. SECTIONS NỘI DUNG (DỊU MẮT, FROSTED GLASS CARDS)
    ========================================================================== */
 .eg-section {
-  padding: 80px 0;
+  padding: 52px 0;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: transparent;
 }
 
 .eg-section-header {
   text-align: center;
-  max-width: 680px;
-  margin: 0 auto 40px;
+  max-width: 620px;
+  margin: 0 auto 28px;
 }
 
 .eg-eyebrow {
   display: inline-block;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: #93c5fd;
   letter-spacing: 0.05em;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
 }
 
 .eg-section-title {
-  margin: 0 0 8px 0;
-  font-size: 26px;
+  margin: 0 0 6px 0;
+  font-size: 22px;
   font-weight: 700;
   color: #ffffff;
   line-height: 1.3;
@@ -870,9 +871,9 @@
 
 .eg-section-desc {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 13.5px;
   color: #e2e8f0;
-  line-height: 1.55;
+  line-height: 1.5;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
 }
 
@@ -880,22 +881,22 @@
 .eg-pillars-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 18px;
+  gap: 14px;
 }
 
 .eg-pillar-card {
   background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
-  padding: 22px 18px;
+  padding: 16px 15px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .eg-pillar-icon {
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   border-radius: 6px;
   background: rgba(37, 99, 235, 0.2);
   color: #60a5fa;
@@ -907,39 +908,39 @@
 
 .eg-pillar-card h3 {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 650;
   color: #ffffff;
 }
 
 .eg-pillar-card p {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: #94a3b8;
-  line-height: 1.5;
+  line-height: 1.48;
 }
 
 /* Thuật toán (#algorithms) */
 .eg-tech-showcase-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 24px;
+  gap: 18px;
 }
 
 .eg-tech-detail-card {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  padding: 26px 24px;
+  padding: 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .eg-tech-badge {
   align-self: flex-start;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 2px 7px;
+  font-size: 10.5px;
   font-weight: 700;
   color: #93c5fd;
   background: rgba(37, 99, 235, 0.2);
@@ -949,7 +950,7 @@
 
 .eg-tech-detail-card h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
   color: #ffffff;
 }
@@ -959,12 +960,12 @@
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .eg-tech-list li {
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.48;
   color: #cbd5e1;
 }
 
@@ -977,25 +978,25 @@
 .eg-steps-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
+  gap: 14px;
 }
 
 .eg-step-card {
   background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
-  padding: 22px 18px;
+  padding: 16px 15px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .eg-step-number {
-  font-size: 30px;
+  font-size: 24px;
   font-weight: 900;
   color: #ffffff;
   line-height: 1;
-  margin-bottom: 8px;
+  margin-bottom: 5px;
   letter-spacing: 0.04em;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
   display: inline-block;
@@ -1004,15 +1005,15 @@
 
 .eg-step-card h4 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
   color: #ffffff;
 }
 
 .eg-step-card p {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.48;
   color: #94a3b8;
 }
 
@@ -1020,7 +1021,7 @@
 .eg-team-layout {
   display: grid;
   grid-template-columns: 0.9fr 1.1fr;
-  gap: 24px;
+  gap: 18px;
   align-items: stretch;
 }
 
@@ -1028,62 +1029,62 @@
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  padding: 26px 24px;
+  padding: 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .eg-mentor-icon-wrap {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   border-radius: 6px;
   background: rgba(37, 99, 235, 0.2);
   color: #60a5fa;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .eg-mentor-role {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: #60a5fa;
 }
 
 .eg-mentor-name {
   margin: 0;
-  font-size: 18px;
+  font-size: 16.5px;
   font-weight: 700;
   color: #ffffff;
 }
 
 .eg-mentor-dept {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   color: #94a3b8;
 }
 
 .eg-mentor-note {
-  margin-top: 10px;
-  font-size: 13px;
-  line-height: 1.55;
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: #cbd5e1;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding-top: 10px;
+  padding-top: 8px;
 }
 
 .eg-students-roster-card {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  padding: 26px 24px;
+  padding: 20px 18px;
 }
 
 .eg-roster-title {
-  margin: 0 0 14px 0;
-  font-size: 16px;
+  margin: 0 0 10px 0;
+  font-size: 15px;
   font-weight: 700;
   color: #ffffff;
 }
@@ -1091,34 +1092,34 @@
 .eg-roster-grid {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .eg-roster-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 6px 10px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
 }
 
 .eg-roster-index {
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 800;
   color: #ffffff;
-  width: 22px;
+  width: 20px;
 }
 
 .eg-roster-item strong {
-  font-size: 13.5px;
+  font-size: 13px;
   color: #f1f5f9;
   display: block;
 }
 
 .eg-roster-mssv {
-  font-size: 12px;
+  font-size: 11.5px;
   color: #93c5fd;
   font-weight: 500;
 }
@@ -1128,7 +1129,7 @@
    ========================================================================== */
 .eg-landing-footer {
   border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 48px 0 28px;
+  padding: 36px 0 22px;
   background: rgba(10, 18, 30, 0.96);
   position: relative;
   z-index: 10;
@@ -1138,8 +1139,8 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 48px;
-  margin-bottom: 32px;
+  gap: 32px;
+  margin-bottom: 22px;
 }
 
 .eg-footer-brand {

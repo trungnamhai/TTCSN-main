@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import LandingPage from './pages/Landing/LandingPage';
-import RegisterPage from './pages/Auth/RegisterPage';
 import StudentDashboard from './pages/Student/Dashboard';
 import FaceVerification from './pages/Student/FaceVerification';
 import ExamRoom from './pages/Student/ExamRoom';

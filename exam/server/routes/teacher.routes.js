@@ -34,9 +34,11 @@ router.delete('/questions/:id', teacherController.deleteQuestion);
 // Quản lý danh sách thí sinh
 router.get('/students', teacherController.getStudents);
 router.post('/students', teacherController.createStudent);
+router.post('/students/bulk-import', teacherController.bulkImportStudents);
 router.put('/students/:id', teacherController.updateStudent);
 router.delete('/students/:id', teacherController.deleteStudent);
 router.patch('/students/:id/toggle-status', teacherController.toggleStudentStatus);
+router.put('/students/:id/face-profile', teacherController.updateStudentFaceProfile);
 
 // Duyệt yêu cầu check-in thí sinh vào phòng thi
 router.get('/checkin-requests', teacherController.getCheckinRequests);

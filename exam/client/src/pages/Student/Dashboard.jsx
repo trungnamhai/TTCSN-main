@@ -1,5 +1,19 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { apiRequest } from '../../services/api';
+import { captureFrameFromVideo } from '../../services/vision';
+import {
+  loadFaceModels,
+  extractFaceDescriptor,
+  extractReferenceDescriptorsFromUrl,
+  verifyVideoFrameRealtime,
+  trackFaceBoxesFast,
+  createFaceStabilityTracker
+} from '../../services/faceRecognition';
+import {
+  loadObjectDetectionModel,
+  detectPhonesInFrame,
+  createPhoneStabilityTracker
+} from '../../services/objectDetection';
 import ChangePasswordModal from '../../components/ChangePasswordModal';
 import AttemptDetailModal from '../../components/AttemptDetailModal';
 import './Dashboard.css';
@@ -32,9 +46,26 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       full_name: user.full_name || user.fullName || user.username || 'Thí sinh',
       email: user.email || 'sv2026001@student.edu.vn',
       role_name: 'Thí sinh',
+      profile_image_url: user.profile_image_url || '',
       token: authData?.token || ''
     };
   }, [authData]);
+
+  // 1b. Hồ sơ khuôn mặt lần đầu (chỉ sinh viên cập nhật 1 lần, về sau chỉ Giảng viên được đổi)
+  const [profileImageUrl, setProfileImageUrl] = useState(studentInfo.profile_image_url || '');
+  const [profileRefDescriptors, setProfileRefDescriptors] = useState([]);
+  const [faceModelsReady, setFaceModelsReady] = useState(false);
+  const [phoneModelReady, setPhoneModelReady] = useState(false);
+  const [profileChecked, setProfileChecked] = useState(false);
+  const [showFaceEnrollModal, setShowFaceEnrollModal] = useState(false);
+  const [enrollCameraActive, setEnrollCameraActive] = useState(false);
+  const [enrollCapturedImage, setEnrollCapturedImage] = useState('');
+  const [enrollFaceSignature, setEnrollFaceSignature] = useState(null);
+  const [enrollError, setEnrollError] = useState('');
+  const [enrollSaving, setEnrollSaving] = useState(false);
+  const enrollVideoRef = useRef(null);
+  const enrollStreamRef = useRef(null);
+  const enrollFileInputRef = useRef(null);
 
   // 2. Danh sách ca thi từ API
   const [allSessions, setAllSessions] = useState([]);
@@ -42,14 +73,15 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   // 3. Lịch sử bài thi đã nộp
   const [recentAttempts, setRecentAttempts] = useState([]);
 
-  // 4. Fetch danh sách ca thi & lịch sử thi từ backend
+  // 4. Fetch danh sách ca thi, lịch sử thi & trạng thái ảnh hồ sơ từ backend
   const fetchStudentData = async () => {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [sesData, attData] = await Promise.allSettled([
+      const [sesData, attData, meData] = await Promise.allSettled([
         apiRequest('/exam/sessions', { token: studentInfo.token }),
-        apiRequest('/exam/attempts', { token: studentInfo.token })
+        apiRequest('/exam/attempts', { token: studentInfo.token }),
+        apiRequest('/auth/me', { token: studentInfo.token })
       ]);
 
       if (sesData.status === 'fulfilled' && Array.isArray(sesData.value?.sessions)) {
@@ -58,8 +90,39 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       if (attData.status === 'fulfilled' && Array.isArray(attData.value?.attempts)) {
         setRecentAttempts(attData.value.attempts);
       }
+      if (meData.status === 'fulfilled' && meData.value?.user) {
+        const imgUrl = meData.value.user.profile_image_url || '';
+        setProfileImageUrl(imgUrl);
+        if (meData.value.user.face_embedding) {
+          try {
+            const parsedSig = typeof meData.value.user.face_embedding === 'string'
+              ? JSON.parse(meData.value.user.face_embedding)
+              : meData.value.user.face_embedding;
+            // Chỉ nhận vector 128-D chuẩn từ ResNet (bỏ qua vector 80-D cũ nếu có)
+            if (Array.isArray(parsedSig) && parsedSig.length === 128) {
+              setProfileRefDescriptors((prev) => (prev.length > 0 ? prev : [parsedSig]));
+            }
+          } catch {}
+        }
+        setProfileChecked(true);
+        if (!imgUrl) {
+          setShowFaceEnrollModal(true);
+        }
+        try {
+          const raw = sessionStorage.getItem('examguard.student');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.user) {
+              parsed.user.profile_image_url = imgUrl || null;
+              sessionStorage.setItem('examguard.student', JSON.stringify(parsed));
+            }
+          }
+        } catch {}
+      } else {
+        setProfileChecked(true);
+      }
     } catch {
-      // Bỏ qua lỗi mạng tạm thời
+      setProfileChecked(true);
     } finally {
       setLoading(false);
     }
@@ -125,11 +188,205 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
     }
   };
 
-  // State kiểm tra thiết bị Webcam
+  // State kiểm tra thiết bị Webcam, đối chiếu khuôn mặt & phát hiện điện thoại trực tiếp
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [cameraFaceCheck, setCameraFaceCheck] = useState({ status: 'idle', message: '', similarity: null });
+  const [cameraPhoneCheck, setCameraPhoneCheck] = useState({ status: 'idle', message: '', confidence: 0, count: 0, engine: '' });
   const videoRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
   const streamRef = useRef(null);
+  const profileRefDescriptorsRef = useRef([]);
+  const faceTrackerRef = useRef(createFaceStabilityTracker());
+  const phoneTrackerRef = useRef(createPhoneStabilityTracker());
+
+  // Chỉ tải mô hình AI & trích xuất vector ảnh hồ sơ KHI người dùng bật Camera thử nghiệm
+  // Tránh làm đơ giao diện lúc mới vào Dashboard
+  useEffect(() => {
+    if (!cameraActive || activeTab !== 'rules') return;
+    let cancelled = false;
+
+    const prepareModels = async () => {
+      try {
+        await loadFaceModels();
+        if (!cancelled) setFaceModelsReady(true);
+
+        if (profileImageUrl && profileRefDescriptorsRef.current.length === 0) {
+          const descs = await extractReferenceDescriptorsFromUrl(profileImageUrl);
+          if (!cancelled && Array.isArray(descs) && descs.length > 0) {
+            setProfileRefDescriptors(descs);
+            profileRefDescriptorsRef.current = descs;
+          }
+        }
+      } catch (err) {
+        console.warn('Không thể tải mô hình nhận diện 128-D:', err?.message);
+      }
+
+      // Nhường luồng UI 1 nhịp trước khi nạp tiếp mô hình phát hiện điện thoại
+      await new Promise((r) => setTimeout(r, 120));
+      if (cancelled) return;
+
+      try {
+        await loadObjectDetectionModel();
+        if (!cancelled) setPhoneModelReady(true);
+      } catch (err) {
+        console.warn('Không thể tải mô hình phát hiện điện thoại:', err?.message);
+      }
+    };
+
+    prepareModels();
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraActive, activeTab, profileImageUrl]);
+
+  // Ref lưu trạng thái mục tiêu & tọa độ nội suy 60fps để khung khuôn mặt di chuyển mượt như nước
+  const overlayTargetRef = useRef({ face: null, phone: null });
+  const smoothFaceBoxesRef = useRef([]);
+
+  const clearOverlayCanvas = () => {
+    overlayTargetRef.current = { face: null, phone: null };
+    smoothFaceBoxesRef.current = [];
+    const canvas = overlayCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+
+  // Vòng lặp vẽ Canvas 60 FPS với nội suy tuyến tính (lerp) + khung góc bo tròn chuẩn FaceID
+  useEffect(() => {
+    if (!cameraActive || activeTab !== 'rules') return;
+    let rafId = null;
+
+    const drawCornerReticle = (ctx, x, y, w, h, color, label) => {
+      const cornerLen = Math.max(14, Math.min(26, Math.min(w, h) * 0.22));
+      ctx.save();
+      ctx.fillStyle = color === '#16a34a' ? 'rgba(22, 163, 74, 0.06)' : 'rgba(220, 38, 38, 0.08)';
+      ctx.fillRect(x, y, w, h);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x, y + cornerLen);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x + cornerLen, y);
+      ctx.moveTo(x + w - cornerLen, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w, y + cornerLen);
+      ctx.moveTo(x + w, y + h - cornerLen);
+      ctx.lineTo(x + w, y + h);
+      ctx.lineTo(x + w - cornerLen, y + h);
+      ctx.moveTo(x + cornerLen, y + h);
+      ctx.lineTo(x, y + h);
+      ctx.lineTo(x, y + h - cornerLen);
+      ctx.stroke();
+
+      if (label) {
+        ctx.font = '600 12.5px Inter, system-ui, sans-serif';
+        const padX = 8;
+        const textW = ctx.measureText(label).width;
+        const tagW = textW + padX * 2;
+        const tagH = 22;
+        const tagX = Math.max(4, Math.min(ctx.canvas.width - tagW - 4, x));
+        const tagY = y > tagH + 6 ? y - tagH - 6 : Math.min(ctx.canvas.height - tagH - 4, y + 6);
+        const r = 5;
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(tagX + r, tagY);
+        ctx.lineTo(tagX + tagW - r, tagY);
+        ctx.quadraticCurveTo(tagX + tagW, tagY, tagX + tagW, tagY + r);
+        ctx.lineTo(tagX + tagW, tagY + tagH - r);
+        ctx.quadraticCurveTo(tagX + tagW, tagY + tagH, tagX + tagW - r, tagY + tagH);
+        ctx.lineTo(tagX + r, tagY + tagH);
+        ctx.quadraticCurveTo(tagX, tagY + tagH, tagX, tagY + tagH - r);
+        ctx.lineTo(tagX, tagY + r);
+        ctx.quadraticCurveTo(tagX, tagY, tagX + r, tagY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(label, tagX + padX, tagY + 15);
+      }
+      ctx.restore();
+    };
+
+    const renderFrame = () => {
+      const video = videoRef.current;
+      const canvas = overlayCanvasRef.current;
+      if (video && canvas && video.videoWidth > 0 && video.videoHeight > 0) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (canvas.width !== vw || canvas.height !== vh) {
+          canvas.width = vw;
+          canvas.height = vh;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, vw, vh);
+          const { face: faceResult, phone: phoneResult } = overlayTargetRef.current;
+
+          const targetBoxes = faceResult?.boxes || [];
+          if (targetBoxes.length === 0) {
+            smoothFaceBoxesRef.current = [];
+          } else {
+            const alpha = 0.28;
+            if (smoothFaceBoxesRef.current.length !== targetBoxes.length) {
+              smoothFaceBoxesRef.current = targetBoxes.map((b) => ({ ...b }));
+            } else {
+              smoothFaceBoxesRef.current = targetBoxes.map((tb, idx) => {
+                const cb = smoothFaceBoxesRef.current[idx];
+                return {
+                  x: cb.x + (tb.x - cb.x) * alpha,
+                  y: cb.y + (tb.y - cb.y) * alpha,
+                  width: cb.width + (tb.width - cb.width) * alpha,
+                  height: cb.height + (tb.height - cb.height) * alpha
+                };
+              });
+            }
+
+            const isOk = faceResult.status === 'match';
+            const faceColor = isOk ? '#16a34a' : '#ef4444';
+            smoothFaceBoxesRef.current.forEach((b, idx) => {
+              let faceLabel = 'Khuôn mặt';
+              if (faceResult.status === 'multiple_faces') {
+                faceLabel = `Người #${idx + 1} (Nhiều người)`;
+              } else if (isOk) {
+                faceLabel = typeof faceResult.similarity === 'number'
+                  ? `Đúng thí sinh · ${faceResult.similarity}%`
+                  : '1 khuôn mặt hợp lệ';
+              } else if (faceResult.status === 'mismatch') {
+                faceLabel = typeof faceResult.similarity === 'number'
+                  ? `SAI KHUÔN MẶT · ${faceResult.similarity}%`
+                  : 'SAI KHUÔN MẶT';
+              }
+              const mirroredX = vw - b.x - b.width;
+              drawCornerReticle(ctx, mirroredX, b.y, b.width, b.height, faceColor, faceLabel);
+            });
+          }
+
+          if (phoneResult?.phoneDetected && Array.isArray(phoneResult.phones)) {
+            phoneResult.phones.forEach((ph) => {
+              const [bx, by, bw, bh] = ph.bbox;
+              const mirroredX = vw - bx - bw;
+              drawCornerReticle(ctx, mirroredX, by, bw, bh, '#dc2626', `ĐIỆN THOẠI · ${ph.confidence}%`);
+            });
+          }
+        }
+      }
+      rafId = requestAnimationFrame(renderFrame);
+    };
+
+    rafId = requestAnimationFrame(renderFrame);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [cameraActive, activeTab]);
+
+  useEffect(() => {
+    profileRefDescriptorsRef.current = profileRefDescriptors;
+  }, [profileRefDescriptors]);
 
   const startCameraTest = async () => {
     setCameraError('');
@@ -148,6 +405,20 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
         videoRef.current.srcObject = stream;
       }
       setCameraActive(true);
+      faceTrackerRef.current.reset();
+      phoneTrackerRef.current.reset();
+      setCameraFaceCheck({
+        status: 'checking',
+        message: 'Đang kiểm tra và đối chiếu khuôn mặt với ảnh hồ sơ...',
+        similarity: null
+      });
+      setCameraPhoneCheck({
+        status: 'checking',
+        message: 'Đang khởi động AI phát hiện điện thoại...',
+        confidence: 0,
+        count: 0,
+        engine: ''
+      });
       setStatusMsg('Camera và Microphone hoạt động bình thường! Thiết bị đã sẵn sàng cho phòng thi AI.');
     } catch (err) {
       setCameraError('Không thể truy cập Camera/Microphone: ' + (err.message || 'Vui lòng cấp quyền trong trình duyệt.'));
@@ -163,7 +434,260 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    clearOverlayCanvas();
+    faceTrackerRef.current.reset();
+    phoneTrackerRef.current.reset();
     setCameraActive(false);
+    setCameraFaceCheck({ status: 'idle', message: '', similarity: null });
+    setCameraPhoneCheck({ status: 'idle', message: '', confidence: 0, count: 0, engine: '' });
+  };
+
+  // Chu kỳ 3 nhịp mượt mà (~160ms/nhịp):
+  // Nhịp 0: Đối chiếu 128-D đầy đủ | Nhịp 1: Bám tọa độ khuôn mặt siêu nhanh (~12ms) | Nhịp 2: Quét điện thoại
+  useEffect(() => {
+    if (!cameraActive || activeTab !== 'rules') return;
+    let cancelled = false;
+    let timerId = null;
+    let step = 0;
+    let lastSmoothFace = null;
+    let lastSmoothPhone = null;
+    let phoneAlertCount = 0;
+    let wasPhoneDetected = false;
+
+    const loopCheck = async () => {
+      if (cancelled) return;
+      if (videoRef.current && videoRef.current.readyState >= 2) {
+        try {
+          const phase = step % 3;
+          if (phase === 0) {
+            const rawFace = await verifyVideoFrameRealtime(
+              videoRef.current,
+              profileRefDescriptorsRef.current
+            );
+            if (!cancelled && rawFace) {
+              lastSmoothFace = faceTrackerRef.current.evaluate(rawFace);
+              overlayTargetRef.current.face = lastSmoothFace;
+              setCameraFaceCheck({
+                status: lastSmoothFace.status || 'checking',
+                message: lastSmoothFace.message || '',
+                similarity: typeof lastSmoothFace.similarity === 'number' ? lastSmoothFace.similarity : null
+              });
+            }
+          } else if (phase === 1) {
+            const fast = await trackFaceBoxesFast(videoRef.current);
+            if (!cancelled && fast) {
+              if (fast.faceCount === 0) {
+                lastSmoothFace = faceTrackerRef.current.evaluate({
+                  status: 'no_face',
+                  faceCount: 0,
+                  boxes: [],
+                  similarity: 0,
+                  message: 'Không phát hiện khuôn mặt trong khung hình! Vui lòng ngồi chính diện trước camera.'
+                });
+                overlayTargetRef.current.face = lastSmoothFace;
+                setCameraFaceCheck({
+                  status: 'no_face',
+                  message: lastSmoothFace.message,
+                  similarity: 0
+                });
+              } else if (fast.faceCount >= 2) {
+                lastSmoothFace = faceTrackerRef.current.evaluate({
+                  status: 'multiple_faces',
+                  faceCount: fast.faceCount,
+                  boxes: fast.boxes,
+                  similarity: 0,
+                  message: `Cảnh báo: Phát hiện ${fast.faceCount} người trong khung hình! Quy chế chỉ cho phép 1 thí sinh duy nhất.`
+                });
+                overlayTargetRef.current.face = lastSmoothFace;
+                setCameraFaceCheck({
+                  status: 'multiple_faces',
+                  message: lastSmoothFace.message,
+                  similarity: 0
+                });
+              } else if (lastSmoothFace && fast.boxes.length === 1) {
+                lastSmoothFace = { ...lastSmoothFace, boxes: fast.boxes };
+                overlayTargetRef.current.face = lastSmoothFace;
+              }
+            }
+          } else {
+            const rawPhone = await detectPhonesInFrame(videoRef.current);
+            if (!cancelled && rawPhone) {
+              lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
+              overlayTargetRef.current.phone = lastSmoothPhone;
+              if (lastSmoothPhone.phoneDetected && !wasPhoneDetected) {
+                phoneAlertCount += 1;
+              }
+              wasPhoneDetected = Boolean(lastSmoothPhone.phoneDetected);
+
+              if (lastSmoothPhone.phoneDetected) {
+                setCameraPhoneCheck({
+                  status: 'detected',
+                  message: lastSmoothPhone.message,
+                  confidence: lastSmoothPhone.maxConfidence || 0,
+                  count: phoneAlertCount,
+                  engine: lastSmoothPhone.engine || ''
+                });
+              } else {
+                setCameraPhoneCheck({
+                  status: 'clear',
+                  message: 'Không phát hiện điện thoại trong khung hình.',
+                  confidence: 0,
+                  count: phoneAlertCount,
+                  engine: lastSmoothPhone.engine || ''
+                });
+              }
+            }
+          }
+
+          step += 1;
+        } catch {
+          // Chờ mô hình nạp xong
+        }
+      }
+      if (!cancelled) {
+        timerId = setTimeout(loopCheck, 160);
+      }
+    };
+
+    timerId = setTimeout(loopCheck, 220);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [cameraActive, activeTab]);
+
+  const stopEnrollCamera = () => {
+    if (enrollStreamRef.current) {
+      enrollStreamRef.current.getTracks().forEach((track) => track.stop());
+      enrollStreamRef.current = null;
+    }
+    if (enrollVideoRef.current) {
+      enrollVideoRef.current.srcObject = null;
+    }
+    setEnrollCameraActive(false);
+  };
+
+  const startEnrollCamera = async () => {
+    setEnrollError('');
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setEnrollError('Trình duyệt không hỗ trợ mở Camera. Bạn có thể chọn "Tải ảnh từ máy" để cập nhật ảnh hồ sơ.');
+        setEnrollCameraActive(false);
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, facingMode: 'user' },
+        audio: false
+      });
+      enrollStreamRef.current = stream;
+      if (enrollVideoRef.current) {
+        enrollVideoRef.current.srcObject = stream;
+      }
+      setEnrollCameraActive(true);
+    } catch (err) {
+      setEnrollError('Không thể bật Camera: ' + (err.message || 'Vui lòng cấp quyền Camera hoặc tải ảnh từ máy.'));
+      setEnrollCameraActive(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showFaceEnrollModal && !enrollCapturedImage) {
+      startEnrollCamera();
+    } else if (!showFaceEnrollModal) {
+      stopEnrollCamera();
+    }
+  }, [showFaceEnrollModal, enrollCapturedImage]);
+
+  const handleCaptureEnrollPhoto = async () => {
+    setEnrollError('');
+    if (!enrollVideoRef.current || !enrollCameraActive) {
+      setEnrollError('Camera chưa sẵn sàng. Vui lòng bật Camera hoặc tải ảnh từ máy.');
+      return;
+    }
+    const analysis = await extractFaceDescriptor(enrollVideoRef.current, { inputSize: 320, scoreThreshold: 0.42 });
+    if (analysis.faceCount === 0 || !analysis.descriptor) {
+      setEnrollError('Không phát hiện rõ khuôn mặt trong khung hình. Vui lòng ngồi ngay ngắn, đủ ánh sáng và chụp lại.');
+      return;
+    }
+    if (analysis.faceCount >= 2) {
+      setEnrollError('Phát hiện nhiều hơn 1 khuôn mặt trong khung hình. Vui lòng chỉ có một mình bạn khi chụp ảnh hồ sơ.');
+      return;
+    }
+    const imgData = captureFrameFromVideo(enrollVideoRef.current);
+    if (!imgData) {
+      setEnrollError('Không thể chụp ảnh từ Camera. Vui lòng thử lại.');
+      return;
+    }
+    setEnrollCapturedImage(imgData);
+    setEnrollFaceSignature(analysis.descriptor);
+    stopEnrollCamera();
+  };
+
+  const handleEnrollFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setEnrollError('');
+    if (!file.type.startsWith('image/')) {
+      setEnrollError('Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setEnrollError('Dung lượng ảnh quá lớn (tối đa 4MB).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      stopEnrollCamera();
+      setEnrollCapturedImage(String(reader.result || ''));
+      setEnrollFaceSignature(null);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleRetakeEnrollPhoto = () => {
+    setEnrollError('');
+    setEnrollCapturedImage('');
+    setEnrollFaceSignature(null);
+  };
+
+  const handleSaveEnrollPhoto = async () => {
+    if (!enrollCapturedImage) return;
+    setEnrollSaving(true);
+    setEnrollError('');
+    try {
+      const res = await apiRequest('/auth/face-profile', {
+        method: 'POST',
+        token: studentInfo.token,
+        body: {
+          imageBase64: enrollCapturedImage,
+          faceEmbedding: enrollFaceSignature
+        }
+      });
+      const savedUrl = res?.profile_image_url || '';
+      setProfileImageUrl(savedUrl);
+      if (Array.isArray(enrollFaceSignature) && enrollFaceSignature.length === 128) {
+        setProfileRefDescriptors([enrollFaceSignature]);
+      }
+      try {
+        const raw = sessionStorage.getItem('examguard.student');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.user) {
+            parsed.user.profile_image_url = savedUrl;
+            sessionStorage.setItem('examguard.student', JSON.stringify(parsed));
+          }
+        }
+      } catch {}
+      stopEnrollCamera();
+      setEnrollCapturedImage('');
+      setShowFaceEnrollModal(false);
+      setStatusMsg('Đã lưu ảnh hồ sơ khuôn mặt lần đầu thành công! Về sau chỉ Giảng viên mới có thể thay đổi.');
+    } catch (err) {
+      setEnrollError(err.message || 'Không thể lưu ảnh hồ sơ khuôn mặt.');
+    } finally {
+      setEnrollSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -175,6 +699,7 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   useEffect(() => {
     return () => {
       stopCameraTest();
+      stopEnrollCamera();
     };
   }, []);
 
@@ -336,20 +861,74 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
 
       {/* ===== Khu vực nội dung chính ===== */}
       <main className="eg-main">
-        {/* 1. Header trên cùng */}
-        <div className="eg-dashboard-header">
-          <div className="eg-dashboard-welcome-wrap">
+        {/* 1. Header trên cùng + Ảnh hồ sơ khuôn mặt thí sinh */}
+        <div className="eg-student-top-card">
+          <div className="eg-student-identity-block">
+            <div className={`eg-student-avatar-wrap ${profileImageUrl ? 'is-verified' : 'is-missing'}`}>
+              {profileImageUrl ? (
+                <img
+                  src={profileImageUrl}
+                  alt={`Ảnh hồ sơ ${studentInfo.full_name}`}
+                  className="eg-student-avatar-img"
+                />
+              ) : (
+                <div className="eg-student-avatar-placeholder" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                    <circle cx="12" cy="7" r="4" />
+                  </svg>
+                </div>
+              )}
+              <span
+                className={`eg-student-avatar-dot ${profileImageUrl ? 'ok' : 'warn'}`}
+                title={profileImageUrl ? 'Đã xác thực ảnh hồ sơ' : 'Chưa cập nhật ảnh hồ sơ'}
+              />
+            </div>
+
             <div className="eg-dashboard-welcome">
               <span className="eg-dashboard-eyebrow">HỆ THỐNG KHẢO THÍ TRỰC TUYẾN · KHU VỰC THÍ SINH</span>
               <h1 className="eg-dashboard-title">Bảng điều khiển Thí sinh</h1>
-              <p className="eg-dashboard-description">
-                Xin chào <strong>{studentInfo.full_name}</strong> · Mã SV: <strong>{studentInfo.username}</strong>
-                {' '}· Trạng thái: <span className="eg-badge-student-ready">● Sẵn sàng tham gia thi</span>
-              </p>
+              <div className="eg-student-meta-row">
+                <span>Xin chào <strong>{studentInfo.full_name}</strong></span>
+                <span className="eg-meta-sep">·</span>
+                <span>Mã SV: <strong>{studentInfo.username}</strong></span>
+                <span className="eg-meta-sep">·</span>
+                <span className="eg-badge-student-ready">● Sẵn sàng tham gia thi</span>
+              </div>
+              <div className="eg-student-face-inline">
+                {profileImageUrl ? (
+                  <>
+                    <span className="eg-face-status-badge ok">✓ Ảnh hồ sơ khuôn mặt: Đã cập nhật</span>
+                    <span className="eg-student-face-note">Chỉ Giảng viên mới có quyền thay đổi</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="eg-face-status-badge warn">! Chưa cập nhật ảnh hồ sơ khuôn mặt</span>
+                    {profileChecked && (
+                      <button
+                        type="button"
+                        className="eg-student-face-btn"
+                        onClick={() => setShowFaceEnrollModal(true)}
+                      >
+                        Cập nhật ảnh hồ sơ ngay
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="eg-dashboard-actions">
+          <div className="eg-dashboard-actions eg-student-header-actions">
+            {!profileImageUrl && profileChecked && (
+              <button
+                type="button"
+                onClick={() => setShowFaceEnrollModal(true)}
+                className="eg-primary-btn eg-student-enroll-header-btn"
+              >
+                Cập nhật ảnh khuôn mặt
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowChangePassword(true)}
@@ -414,8 +993,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
           </div>
         )}
 
-        {/* 2. DÃY THỐNG KÊ (STATS ROW) */}
-        <section className="eg-dashboard-stats" aria-label="Thống kê học tập">
+        {/* 2. DÃY THỐNG KÊ (STATS ROW - 5 CỘT ĐỀU 100% CHIỀU NGANG) */}
+        <section className="eg-dashboard-stats eg-student-stats" aria-label="Thống kê học tập">
           <div className="eg-dashboard-stat eg-stat-total">
             <span className="eg-dashboard-stat-label">Tổng bài thi tham gia</span>
             <strong>{stats.totalParticipated}</strong>
@@ -707,44 +1286,186 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       {activeTab === 'rules' && (
         <div className="eg-tab-content">
           <div className="eg-dashboard-grid">
-            {/* Box 1: Kiểm tra phần cứng Webcam & Mic */}
-            <div className="eg-panel">
-              <h2 className="eg-dashboard-section-title">Kiểm tra Camera & Microphone</h2>
-              <p className="eg-dashboard-roster-description" style={{ marginBottom: '14px' }}>
-                Hệ thống yêu cầu bật Camera để giám sát khuôn mặt AI. Hãy kiểm tra thử trước khi vào phòng thi.
-              </p>
+            {/* Cột trái: Khu vực Test Camera + Bảng thông báo bên dưới */}
+            <div className="eg-rules-left-col">
+              {/* Box 1: Khu vực Test Camera & Microphone */}
+              <div className="eg-panel">
+                <h2 className="eg-dashboard-section-title">Khu vực Test Camera & Microphone</h2>
+                <p className="eg-dashboard-roster-description" style={{ marginBottom: '14px' }}>
+                  Hệ thống yêu cầu bật Camera để giám sát khuôn mặt AI. Hãy kiểm tra thử trước khi vào phòng thi.
+                </p>
 
-              <div className="eg-device-preview-wrap">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={`eg-device-video ${cameraActive ? 'is-active' : ''}`}
-                />
-                {!cameraActive && (
-                  <div className="eg-device-placeholder">
-                    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5">
-                      <path d="M23 7l-7 5 7 5V7z" />
-                      <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-                    </svg>
-                    <span>Camera đang tắt. Bấm nút dưới để kiểm tra thử nghiệm.</span>
+                <div className={`eg-device-preview-wrap ${cameraFaceCheck.status === 'mismatch' || cameraFaceCheck.status === 'multiple_faces' || cameraPhoneCheck.status === 'detected' ? 'is-alert' : ''}`}>
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`eg-device-video ${cameraActive ? 'is-active' : ''}`}
+                  />
+                  {cameraActive && (
+                    <canvas
+                      ref={overlayCanvasRef}
+                      className="eg-device-overlay-canvas"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {!cameraActive && (
+                    <div className="eg-device-placeholder">
+                      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5">
+                        <path d="M23 7l-7 5 7 5V7z" />
+                        <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                      </svg>
+                      <span>Camera đang tắt. Bấm nút dưới để kiểm tra thử nghiệm.</span>
+                    </div>
+                  )}
+                </div>
+
+                {cameraActive && cameraFaceCheck.status !== 'idle' && (
+                  <div className={`eg-camera-face-alert is-${cameraFaceCheck.status}`} role="status">
+                    <span className="eg-camera-face-alert-dot" />
+                    <div className="eg-camera-face-alert-body">
+                      <div className="eg-camera-face-alert-top">
+                        <strong className="eg-camera-face-alert-label">
+                          {cameraFaceCheck.status === 'match' && 'Đúng khuôn mặt hồ sơ'}
+                          {cameraFaceCheck.status === 'mismatch' && 'Cảnh báo: Sai khuôn mặt!'}
+                          {cameraFaceCheck.status === 'no_face' && 'Không phát hiện người'}
+                          {cameraFaceCheck.status === 'multiple_faces' && 'Cảnh báo: Nhiều người'}
+                          {cameraFaceCheck.status === 'checking' && (faceModelsReady ? 'Đang đối chiếu khuôn mặt...' : 'Đang nạp mô hình AI 128-D...')}
+                        </strong>
+                        {typeof cameraFaceCheck.similarity === 'number' && cameraFaceCheck.status !== 'no_face' && (
+                          <span className="eg-camera-sim-pill">
+                            Khớp {cameraFaceCheck.similarity}%
+                          </span>
+                        )}
+                      </div>
+                      <span className="eg-camera-face-alert-msg">{cameraFaceCheck.message}</span>
+                    </div>
                   </div>
                 )}
+
+                {cameraActive && cameraPhoneCheck.status !== 'idle' && (
+                  <div className={`eg-camera-face-alert eg-phone-alert is-phone-${cameraPhoneCheck.status}`} role="status">
+                    <span className="eg-camera-face-alert-dot" />
+                    <div className="eg-camera-face-alert-body">
+                      <div className="eg-camera-face-alert-top">
+                        <strong className="eg-camera-face-alert-label">
+                          {cameraPhoneCheck.status === 'detected' && 'CẢNH BÁO: Phát hiện ĐIỆN THOẠI!'}
+                          {cameraPhoneCheck.status === 'clear' && (
+                            String(cameraPhoneCheck.engine || '').startsWith('YOLO')
+                              ? `Giám sát điện thoại (${cameraPhoneCheck.engine} Python): An toàn`
+                              : 'Giám sát điện thoại (COCO-SSD dự phòng): An toàn'
+                          )}
+                          {cameraPhoneCheck.status === 'checking' && (phoneModelReady ? 'Đang quét điện thoại...' : 'Đang kết nối AI phát hiện điện thoại...')}
+                        </strong>
+                        {cameraPhoneCheck.status === 'detected' ? (
+                          <span className="eg-camera-sim-pill is-danger">
+                            Tin cậy {cameraPhoneCheck.confidence}%
+                          </span>
+                        ) : cameraPhoneCheck.count > 0 ? (
+                          <span className="eg-camera-sim-pill">
+                            Đã bắt {cameraPhoneCheck.count} lần
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="eg-camera-face-alert-msg">{cameraPhoneCheck.message}</span>
+                    </div>
+                  </div>
+                )}
+
+                {cameraError && <div className="eg-modal-alert-error" style={{ marginTop: '10px' }}>{cameraError}</div>}
+
+                <div className="eg-device-actions">
+                  {!cameraActive ? (
+                    <button type="button" className="eg-primary-btn" onClick={startCameraTest}>
+                      Bật Camera thử nghiệm
+                    </button>
+                  ) : (
+                    <button type="button" className="eg-btn-cancel" onClick={stopCameraTest}>
+                      Tắt Camera
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {cameraError && <div className="eg-modal-alert-error" style={{ marginTop: '10px' }}>{cameraError}</div>}
+              {/* Box 1b: Bảng thông báo */}
+              <div className="eg-panel eg-notice-board">
+                <div className="eg-notice-header">
+                  <h2 className="eg-dashboard-section-title" style={{ marginBottom: 0 }}>
+                    Bảng thông báo
+                  </h2>
+                  <span className="eg-notice-pill">Cập nhật mới</span>
+                </div>
 
-              <div className="eg-device-actions">
-                {!cameraActive ? (
-                  <button type="button" className="eg-primary-btn" onClick={startCameraTest}>
-                    Bật Camera thử nghiệm
-                  </button>
-                ) : (
-                  <button type="button" className="eg-btn-cancel" onClick={stopCameraTest}>
-                    Tắt Camera
-                  </button>
-                )}
+                {/* Trạng thái ảnh hồ sơ khuôn mặt */}
+                <div className={`eg-profile-face-card ${profileImageUrl ? 'is-verified' : 'is-missing'}`}>
+                  {profileImageUrl ? (
+                    <img
+                      src={profileImageUrl}
+                      alt="Ảnh hồ sơ khuôn mặt"
+                      className="eg-profile-face-thumb"
+                    />
+                  ) : (
+                    <div className="eg-profile-face-placeholder">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                        <circle cx="12" cy="7" r="4" />
+                      </svg>
+                    </div>
+                  )}
+                  <div className="eg-profile-face-info">
+                    <div className="eg-profile-face-title">
+                      <span>Ảnh hồ sơ khuôn mặt</span>
+                      {profileImageUrl ? (
+                        <span className="eg-face-status-badge ok">Đã xác thực</span>
+                      ) : (
+                        <span className="eg-face-status-badge warn">Chưa cập nhật</span>
+                      )}
+                    </div>
+                    <p className="eg-profile-face-desc">
+                      {profileImageUrl
+                        ? 'Ảnh hồ sơ đã được khóa sau lần đăng nhập đầu tiên. Chỉ Giảng viên mới có quyền thay đổi.'
+                        : 'Bạn cần cập nhật ảnh hồ sơ khuôn mặt lần đầu để tham gia thi trực tuyến.'}
+                    </p>
+                  </div>
+                  {!profileImageUrl && profileChecked && (
+                    <button
+                      type="button"
+                      className="eg-primary-btn eg-face-enroll-trigger"
+                      onClick={() => setShowFaceEnrollModal(true)}
+                    >
+                      Cập nhật ngay
+                    </button>
+                  )}
+                </div>
+
+                <ul className="eg-notice-list">
+                  <li className="eg-notice-item info">
+                    <span className="eg-notice-dot" />
+                    <div>
+                      <strong>Quy định ảnh hồ sơ khuôn mặt:</strong>
+                      <p>Mỗi tài khoản sinh viên chỉ cập nhật ảnh khuôn mặt 1 lần duy nhất khi đăng nhập lần đầu. Nếu cần thay đổi ảnh hồ sơ, vui lòng liên hệ Giảng viên.</p>
+                    </div>
+                  </li>
+                  <li className="eg-notice-item">
+                    <span className="eg-notice-dot" />
+                    <div>
+                      <strong>Tình hình ca thi hiện tại:</strong>
+                      <p>
+                        {openSessions.length > 0
+                          ? `Hiện đang có ${openSessions.length} ca thi mở. Hãy kiểm tra Camera phía trên trước khi vào phòng thi.`
+                          : 'Hiện chưa có ca thi nào đang mở. Vui lòng theo dõi mục Lịch thi sắp tới để không bỏ lỡ giờ thi.'}
+                      </p>
+                    </div>
+                  </li>
+                  <li className="eg-notice-item">
+                    <span className="eg-notice-dot" />
+                    <div>
+                      <strong>Lưu ý trước giờ thi:</strong>
+                      <p>Đảm bảo khu vực thi đủ ánh sáng, khuôn mặt nhìn rõ chính diện và không có người khác xuất hiện trong khung hình.</p>
+                    </div>
+                  </li>
+                </ul>
               </div>
             </div>
 
@@ -792,8 +1513,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                     </svg>
                   </div>
                   <div>
-                    <strong>Làm bài trực tiếp trên trình duyệt:</strong>
-                    <p>Hỗ trợ làm bài linh hoạt trên cả máy tính và điện thoại di động mà không cần khóa toàn màn hình.</p>
+                    <strong>Khóa toàn màn hình &amp; chống sao chép:</strong>
+                    <p>Trình duyệt sẽ tự động khóa toàn màn hình, vô hiệu hóa copy/paste và cảnh báo ngay nếu có ứng dụng thứ 3 đè lên màn hình thi.</p>
                   </div>
                 </li>
               </ul>
@@ -823,6 +1544,141 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
         attemptId={selectedAttemptId}
         token={studentInfo.token}
       />
+
+      {/* MODAL BẮT BUỘC CẬP NHẬT ẢNH HỒ SƠ KHUÔN MẶT LẦN ĐẦU */}
+      {showFaceEnrollModal && !profileImageUrl && (
+        <div className="eg-face-enroll-overlay" role="dialog" aria-modal="true" aria-labelledby="eg-face-enroll-title">
+          <div className="eg-face-enroll-modal">
+            <div className="eg-face-enroll-header">
+              <div>
+                <span className="eg-face-enroll-badge">Đăng nhập lần đầu · Bắt buộc</span>
+                <h2 id="eg-face-enroll-title">Cập nhật ảnh hồ sơ khuôn mặt</h2>
+                <p>
+                  Xin chào <strong>{studentInfo.full_name}</strong> ({studentInfo.username}). Vui lòng chụp hoặc tải lên ảnh chân dung rõ mặt để hoàn tất hồ sơ định danh.
+                </p>
+              </div>
+            </div>
+
+            <div className="eg-face-enroll-notice">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+              <span>
+                Ảnh hồ sơ khuôn mặt chỉ được cập nhật <strong>1 lần duy nhất</strong> bởi sinh viên. Sau khi lưu, chỉ <strong>Giảng viên</strong> mới có quyền thay đổi.
+              </span>
+            </div>
+
+            <div className="eg-face-enroll-stage">
+              {!enrollCapturedImage ? (
+                <>
+                  <video
+                    ref={enrollVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`eg-face-enroll-video ${enrollCameraActive ? 'is-active' : ''}`}
+                  />
+                  {enrollCameraActive && <div className="eg-face-enroll-oval" aria-hidden="true" />}
+                  {!enrollCameraActive && (
+                    <div className="eg-device-placeholder">
+                      <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5">
+                        <path d="M23 7l-7 5 7 5V7z" />
+                        <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                      </svg>
+                      <span>Đang khởi động Camera hoặc chưa cấp quyền Camera.</span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <img
+                  src={enrollCapturedImage}
+                  alt="Ảnh hồ sơ vừa chụp"
+                  className="eg-face-enroll-preview"
+                />
+              )}
+            </div>
+
+            {enrollError && (
+              <div className="eg-modal-alert-error" style={{ marginTop: '10px' }}>
+                {enrollError}
+              </div>
+            )}
+
+            <input
+              ref={enrollFileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleEnrollFileUpload}
+            />
+
+            <div className="eg-face-enroll-actions">
+              {!enrollCapturedImage ? (
+                <>
+                  {enrollCameraActive ? (
+                    <button
+                      type="button"
+                      className="eg-primary-btn"
+                      onClick={handleCaptureEnrollPhoto}
+                    >
+                      Chụp ảnh hồ sơ
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="eg-primary-btn"
+                      onClick={startEnrollCamera}
+                    >
+                      Bật lại Camera
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="eg-btn-cancel"
+                    onClick={() => enrollFileInputRef.current?.click()}
+                  >
+                    Tải ảnh từ máy
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="eg-btn-cancel"
+                    onClick={handleRetakeEnrollPhoto}
+                    disabled={enrollSaving}
+                  >
+                    Chụp / Chọn lại
+                  </button>
+                  <button
+                    type="button"
+                    className="eg-primary-btn"
+                    onClick={handleSaveEnrollPhoto}
+                    disabled={enrollSaving}
+                  >
+                    {enrollSaving ? 'Đang lưu hồ sơ...' : 'Xác nhận lưu ảnh hồ sơ'}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="eg-face-enroll-footer">
+              <button
+                type="button"
+                className="eg-face-enroll-logout-link"
+                onClick={() => {
+                  stopEnrollCamera();
+                  onLogout?.();
+                }}
+              >
+                Đăng xuất tài khoản
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

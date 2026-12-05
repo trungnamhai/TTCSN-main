@@ -8,9 +8,19 @@
  * 3. So khớp khoảng cách Euclidean: Phát hiện khuôn mặt không phù hợp (FACE_MISMATCH) khi có người thi hộ.
  */
 
+import {
+  extractFaceDescriptor,
+  verifyVideoFrameRealtime,
+  euclideanDistance128,
+  distanceToSimilarity,
+  FACE_MATCH_THRESHOLD
+} from './faceRecognition';
+import { detectPhonesInFrame } from './objectDetection';
+
 // Canvas tái sử dụng để nén thumbnail camera mượt mà, không tốn RAM và không lag
 let sharedLiveCanvas = null;
 let isYoloAnalyzing = false;
+let yoloOfflineUntil = 0;
 
 export function captureFrameFromVideo(videoElement) {
   if (!videoElement || videoElement.readyState < 2) {
@@ -212,8 +222,164 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(mediaElement, 0, 0, w, h);
 
-  // 1. Phân tích AI bằng mô hình YOLOv8 Deep Learning (hỗ trợ phát hiện điện thoại, nhiều người, sách vở)
-  if (!isYoloAnalyzing) {
+  // 0. Ưu tiên nhận diện khuôn mặt 128-D Deep Learning trực tiếp trên trình duyệt (nhanh ~40ms, chuẩn xác cao)
+  try {
+    const refList = Array.isArray(referenceSignature)
+      ? (Array.isArray(referenceSignature[0])
+          ? referenceSignature
+          : referenceSignature.length === 128
+            ? [referenceSignature]
+            : [])
+      : [];
+
+    if (typeof HTMLVideoElement !== 'undefined' && mediaElement instanceof HTMLVideoElement) {
+      // Chạy song song đối chiếu khuôn mặt 128-D + phát hiện điện thoại COCO-SSD (~60ms)
+      const [rtRes, phoneRes] = await Promise.allSettled([
+        verifyVideoFrameRealtime(mediaElement, refList),
+        detectPhonesInFrame(mediaElement)
+      ]);
+
+      // Ưu tiên cao nhất: Phát hiện điện thoại trong phòng thi
+      if (phoneRes.status === 'fulfilled' && phoneRes.value?.phoneDetected) {
+        const ph = phoneRes.value;
+        return {
+          faceCount: rtRes.status === 'fulfilled' ? (rtRes.value?.faceCount ?? 1) : 1,
+          status: 'VIOLATION',
+          violationType: 'PHONE_DETECTED',
+          verified: false,
+          euclideanDistance: 0.95,
+          message: ph.message,
+          boxes: ph.phones.map((p) => ({
+            x: p.bbox[0],
+            y: p.bbox[1],
+            w: p.bbox[2],
+            h: p.bbox[3],
+            label: p.label,
+            confidence: p.confidence
+          })),
+          phones: ph.phones,
+          aiModel: 'COCO-SSD MobileNetV2 + FaceAPI 128-D'
+        };
+      }
+
+      const rt = rtRes.status === 'fulfilled' ? rtRes.value : null;
+      if (rt?.status === 'no_face') {
+        return {
+          faceCount: 0,
+          status: 'VIOLATION',
+          violationType: 'NO_FACE',
+          verified: false,
+          euclideanDistance: 1.0,
+          message: rt.message,
+          boxes: [],
+          aiModel: 'FaceAPI 128-D ResNet'
+        };
+      }
+      if (rt.status === 'multiple_faces') {
+        return {
+          faceCount: rt.faceCount,
+          status: 'VIOLATION',
+          violationType: 'MULTIPLE_FACES',
+          verified: false,
+          euclideanDistance: 0.9,
+          message: rt.message,
+          boxes: [],
+          aiModel: 'FaceAPI 128-D ResNet'
+        };
+      }
+      if (rt.status === 'mismatch') {
+        return {
+          faceCount: 1,
+          status: 'VIOLATION',
+          violationType: 'FACE_MISMATCH',
+          verified: false,
+          euclideanDistance: rt.distance,
+          message: rt.message,
+          boxes: [],
+          liveSignature: rt.descriptor,
+          faceSignature: rt.descriptor,
+          aiModel: 'FaceAPI 128-D ResNet'
+        };
+      }
+      if (rt.status === 'match') {
+        let sig = rt.descriptor || null;
+        if (!sig) {
+          const ext = await extractFaceDescriptor(mediaElement, { inputSize: 224, scoreThreshold: 0.4 });
+          sig = ext.descriptor || null;
+        }
+        return {
+          faceCount: 1,
+          status: 'OK',
+          violationType: null,
+          verified: true,
+          euclideanDistance: rt.distance ?? 0.2,
+          message: rt.message,
+          boxes: [],
+          liveSignature: sig,
+          faceSignature: sig,
+          aiModel: 'FaceAPI 128-D ResNet'
+        };
+      }
+    } else {
+      const ext = await extractFaceDescriptor(mediaElement, { inputSize: 320, scoreThreshold: 0.38 });
+      if (ext.faceCount === 0) {
+        return {
+          faceCount: 0,
+          status: 'VIOLATION',
+          violationType: 'NO_FACE',
+          verified: false,
+          message: 'Không phát hiện khuôn mặt trong ảnh.',
+          boxes: []
+        };
+      }
+      if (ext.faceCount >= 2) {
+        return {
+          faceCount: ext.faceCount,
+          status: 'VIOLATION',
+          violationType: 'MULTIPLE_FACES',
+          verified: false,
+          message: `Phát hiện ${ext.faceCount} khuôn mặt trong ảnh.`,
+          boxes: []
+        };
+      }
+      if (refList.length > 0 && ext.descriptor) {
+        let minDist = Infinity;
+        for (const r of refList) {
+          const d = euclideanDistance128(ext.descriptor, r);
+          if (d < minDist) minDist = d;
+        }
+        const sim = distanceToSimilarity(minDist);
+        if (minDist > FACE_MATCH_THRESHOLD) {
+          return {
+            faceCount: 1,
+            status: 'VIOLATION',
+            violationType: 'FACE_MISMATCH',
+            verified: false,
+            euclideanDistance: minDist,
+            message: `Khuôn mặt không khớp với ảnh hồ sơ (Độ tương đồng: ${sim}%).`,
+            boxes: [],
+            liveSignature: ext.descriptor,
+            faceSignature: ext.descriptor
+          };
+        }
+      }
+      return {
+        faceCount: 1,
+        status: 'OK',
+        violationType: null,
+        verified: true,
+        euclideanDistance: 0.2,
+        message: '✓ Xác thực 1 khuôn mặt hợp lệ (128-D).',
+        boxes: [],
+        faceSignature: ext.descriptor
+      };
+    }
+  } catch (faceApiErr) {
+    console.warn('FaceAPI 128-D tạm thời không khả dụng, chuyển sang dự phòng:', faceApiErr?.message);
+  }
+
+  // 1. Phân tích AI bằng mô hình YOLOv8 Deep Learning (có cooldown 60s nếu service offline để không gây lag)
+  if (!isYoloAnalyzing && Date.now() > yoloOfflineUntil) {
     try {
       isYoloAnalyzing = true;
       const yoloScale = Math.min(1, 480 / Math.max(w, 1));
@@ -308,7 +474,8 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
       }
     }
     } catch {
-      // Nếu AI service offline hoặc timeout, tự động fallback mượt mà sang thị giác máy tính bên dưới
+      // Nếu AI service offline hoặc timeout, tạm bỏ qua 60s để không gây lag khung hình
+      yoloOfflineUntil = Date.now() + 60000;
     } finally {
       isYoloAnalyzing = false;
     }

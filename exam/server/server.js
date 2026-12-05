@@ -32,6 +32,48 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', service: 'ExamGuard Node.js Backend' });
 });
 
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
+
+app.get('/api/ai/health', async (req, res) => {
+  try {
+    const r = await fetch(`${AI_SERVICE_URL}/health`, { signal: AbortSignal.timeout(1200) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    return res.json(data);
+  } catch (err) {
+    return res.status(503).json({ ok: false, engine: 'OFFLINE', message: err.message });
+  }
+});
+
+// Proxy phát hiện điện thoại ưu tiên YOLOv8 Python (cổng 8000)
+app.post('/api/ai/detect-phone', async (req, res) => {
+  try {
+    const { image, origWidth, origHeight } = req.body || {};
+    if (!image) {
+      return res.status(400).json({ ok: false, message: 'Thiếu dữ liệu ảnh.' });
+    }
+    const aiResponse = await fetch(`${AI_SERVICE_URL}/detect-phone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image, origWidth, origHeight }),
+      signal: AbortSignal.timeout(1800)
+    });
+    if (!aiResponse.ok) {
+      throw new Error(`AI Service HTTP ${aiResponse.status}`);
+    }
+    const data = await aiResponse.json();
+    return res.json(data);
+  } catch (err) {
+    return res.status(503).json({
+      ok: false,
+      fallback: true,
+      engine: 'OFFLINE',
+      message: 'YOLOv8 Python service offline',
+      error: err.message
+    });
+  }
+});
+
 // Proxy endpoint phân tích hình ảnh giám sát phòng thi bằng YOLOv8 AI Service
 app.post('/api/ai/analyze-frame', async (req, res) => {
   try {
@@ -39,11 +81,11 @@ app.post('/api/ai/analyze-frame', async (req, res) => {
     if (!image) {
       return res.status(400).json({ status: 'ERROR', message: 'Thiếu hình ảnh' });
     }
-    const aiResponse = await fetch('http://localhost:5001/analyze', {
+    const aiResponse = await fetch(`${AI_SERVICE_URL}/detect-phone`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ image }),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(2500)
     });
     if (!aiResponse.ok) {
       throw new Error(`AI Service HTTP ${aiResponse.status}`);

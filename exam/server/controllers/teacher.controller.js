@@ -19,7 +19,7 @@ exports.getDashboardOverview = async (req, res) => {
        ORDER BY ea.start_time DESC`
     );
     const [students] = await pool.query(
-      `SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active,
+      `SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active, u.profile_image_url,
               latest_attempt.status AS exam_status,
               latest_attempt.start_time,
               latest_attempt.total_score,
@@ -669,6 +669,25 @@ exports.deleteQuestion = async (req, res) => {
   }
 };
 
+function generateHauiEmail(fullName, studentCode) {
+  const cleanCode = String(studentCode || '').trim().toLowerCase().replace(/\s+/g, '');
+  const normalized = String(fullName || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim();
+  const parts = normalized.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return `${cleanCode}@haui.edu.vn`;
+  const firstName = parts[parts.length - 1];
+  const prefixWords = parts.slice(0, -1);
+  const initials = prefixWords.slice(0, 2).map((w) => w[0]).join('');
+  return `${firstName}${initials}.${cleanCode}@haui.edu.vn`;
+}
+
 exports.createStudent = async (req, res) => {
   try {
     const { student_code, username, full_name, email, password } = req.body;
@@ -682,7 +701,7 @@ exports.createStudent = async (req, res) => {
       return res.status(400).json({ message: 'Vui lòng nhập họ và tên sinh viên.' });
     }
 
-    const defaultEmail = `${code.toLowerCase()}@student.edu.vn`;
+    const defaultEmail = generateHauiEmail(name, code);
     const finalEmail = (email && email.trim()) ? email.trim() : defaultEmail;
     const plainPassword = (password && password.trim()) ? password.trim() : '123456789';
     const hashedPassword = await bcrypt.hash(plainPassword, 10);
@@ -803,11 +822,135 @@ exports.createStudent = async (req, res) => {
   }
 };
 
+/**
+ * Thêm nhanh nhiều học sinh từ file Excel (chỉ cần Họ tên & Mã SV)
+ * - Email tự động: tên + 2 chữ đầu của họ và tên đệm . mã sv @haui.edu.vn
+ * - Mật khẩu tự động: 123456789
+ */
+exports.bulkImportStudents = async (req, res) => {
+  try {
+    const rawList = Array.isArray(req.body?.students) ? req.body.students : [];
+    if (rawList.length === 0) {
+      return res.status(400).json({ message: 'Danh sách học sinh trống. Vui lòng chọn file Excel có dữ liệu.' });
+    }
+
+    const normalizedRows = [];
+    const seenCodes = new Set();
+    const skipped = [];
+
+    for (const row of rawList) {
+      const code = String(row?.student_code || row?.username || '').trim();
+      const name = String(row?.full_name || row?.name || '').trim();
+      if (!code || !name) {
+        skipped.push({ student_code: code || '(trống)', full_name: name || '(trống)', reason: 'Thiếu mã SV hoặc họ tên' });
+        continue;
+      }
+      const upper = code.toUpperCase();
+      if (seenCodes.has(upper)) {
+        skipped.push({ student_code: code, full_name: name, reason: 'Trùng mã SV trong file Excel' });
+        continue;
+      }
+      seenCodes.add(upper);
+      const email = (row?.email && String(row.email).trim())
+        ? String(row.email).trim()
+        : generateHauiEmail(name, code);
+      normalizedRows.push({ code, name, email });
+    }
+
+    if (normalizedRows.length === 0) {
+      return res.status(400).json({
+        message: 'Không có dòng học sinh hợp lệ nào trong file Excel.',
+        skipped
+      });
+    }
+
+    const defaultPassword = '123456789';
+    const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+    let studentRoleId = 3;
+    const createdStudents = [];
+
+    try {
+      const [roleRows] = await pool.query(
+        `SELECT id FROM roles WHERE role_name = 'STUDENT' LIMIT 1`
+      );
+      if (roleRows.length > 0) {
+        studentRoleId = roleRows[0].id;
+      } else {
+        const [insertedRole] = await pool.query(
+          `INSERT INTO roles (role_name) VALUES ('STUDENT')`
+        );
+        studentRoleId = insertedRole.insertId;
+      }
+
+      const codes = normalizedRows.map((r) => r.code);
+      const [existingRows] = await pool.query(
+        `SELECT username FROM users WHERE username IN (?)`,
+        [codes]
+      );
+      const existingSet = new Set(existingRows.map((r) => String(r.username).toUpperCase()));
+
+      for (const item of normalizedRows) {
+        if (existingSet.has(item.code.toUpperCase())) {
+          skipped.push({ student_code: item.code, full_name: item.name, reason: 'Mã SV đã tồn tại trong hệ thống' });
+          continue;
+        }
+        const [insertResult] = await pool.query(
+          `INSERT INTO users (username, password_hash, full_name, email, role_id)
+           VALUES (?, ?, ?, ?, ?)`,
+          [item.code, hashedPassword, item.name, item.email, studentRoleId]
+        );
+        const newId = insertResult.insertId;
+        const studentObj = {
+          id: newId,
+          student_code: item.code,
+          username: item.code,
+          full_name: item.name,
+          email: item.email,
+          profile_image_url: null,
+          is_active: 1,
+          is_online: studentPresence.isOnline(item.code),
+          exam_status: 'Chưa thi',
+          start_time: null,
+          total_score: null,
+          session_code: fallbackStore.session?.session_code || 'EXAM88'
+        };
+        createdStudents.push(studentObj);
+        fallbackStore.users.push({
+          id: newId,
+          role_id: studentRoleId,
+          role_name: 'STUDENT',
+          username: item.code,
+          full_name: item.name,
+          email: item.email,
+          password_hash: hashedPassword,
+          face_embedding: null,
+          profile_image_url: null
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        createdCount: createdStudents.length,
+        skippedCount: skipped.length,
+        students: createdStudents,
+        skipped,
+        message: `Đã thêm thành công ${createdStudents.length} học sinh${skipped.length > 0 ? ` (bỏ qua ${skipped.length} dòng trùng/lỗi)` : ''}. Mật khẩu mặc định: 123456789.`
+      });
+    } catch (dbErr) {
+      console.error('Lỗi MySQL khi nhập Excel học sinh:', dbErr);
+      return res.status(500).json({ message: 'Lỗi cơ sở dữ liệu khi thêm danh sách học sinh: ' + dbErr.message });
+    }
+  } catch (err) {
+    console.error('Lỗi bulkImportStudents:', err);
+    return res.status(500).json({ message: 'Không thể nhập danh sách học sinh: ' + err.message });
+  }
+};
+
 exports.getStudents = async (req, res) => {
   try {
     const { q } = req.query;
     let query = `
-      SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active,
+      SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active, u.profile_image_url,
              latest_attempt.status AS exam_status,
              latest_attempt.start_time,
              latest_attempt.total_score,
@@ -1902,5 +2045,87 @@ exports.clearProctoringLogs = async (req, res) => {
     return res.json({ success: true, message: 'Đã làm sạch toàn bộ nhật ký vi phạm AI.' });
   } catch (err) {
     return res.status(500).json({ message: 'Không thể làm sạch nhật ký vi phạm: ' + err.message });
+  }
+};
+
+// ==========================================
+// GIẢNG VIÊN THAY ĐỔI / ĐẶT LẠI ẢNH HỒ SƠ KHUÔN MẶT SINH VIÊN
+// ==========================================
+exports.updateStudentFaceProfile = async (req, res) => {
+  try {
+    const studentId = req.params.id;
+    const { imageBase64, reset = false } = req.body || {};
+
+    let studentRow = null;
+    try {
+      const [rows] = await pool.query(
+        `SELECT id, username, full_name FROM users WHERE id = ? LIMIT 1`,
+        [studentId]
+      );
+      studentRow = rows?.[0] || null;
+    } catch (dbErr) {
+      console.warn('Lỗi truy vấn sinh viên khi cập nhật ảnh hồ sơ:', dbErr.message);
+    }
+
+    if (reset) {
+      try {
+        await pool.query(
+          `UPDATE users SET profile_image_url = NULL, face_embedding = NULL WHERE id = ?`,
+          [studentId]
+        );
+      } catch (dbErr) {
+        console.warn('Lỗi đặt lại ảnh hồ sơ MySQL:', dbErr.message);
+      }
+
+      const fbUser = (fallbackStore.users || []).find((u) => String(u.id) === String(studentId));
+      if (fbUser) {
+        fbUser.profile_image_url = null;
+        fbUser.face_embedding = null;
+      }
+
+      return res.json({
+        success: true,
+        profile_image_url: null,
+        message: 'Đã đặt lại ảnh hồ sơ khuôn mặt. Sinh viên sẽ được yêu cầu chụp ảnh mới khi đăng nhập lại.'
+      });
+    }
+
+    if (!imageBase64 || typeof imageBase64 !== 'string' || !imageBase64.includes('base64,')) {
+      return res.status(400).json({ message: 'Vui lòng chọn ảnh khuôn mặt hợp lệ để cập nhật.' });
+    }
+
+    const fs = require('fs');
+    const path = require('path');
+    const safeCode = String(studentRow?.username || studentId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const base64Data = imageBase64.split('base64,')[1];
+    const fileName = `profile_${safeCode}_${Date.now()}.jpg`;
+    const profileDir = path.join(__dirname, '..', 'uploads', 'profiles');
+    if (!fs.existsSync(profileDir)) fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(path.join(profileDir, fileName), Buffer.from(base64Data, 'base64'));
+
+    const profileUrl = `/uploads/profiles/${fileName}`;
+
+    try {
+      await pool.query(
+        `UPDATE users SET profile_image_url = ?, face_embedding = NULL WHERE id = ?`,
+        [profileUrl, studentId]
+      );
+    } catch (dbErr) {
+      console.warn('Lỗi lưu ảnh hồ sơ sinh viên MySQL:', dbErr.message);
+    }
+
+    const fbUser = (fallbackStore.users || []).find((u) => String(u.id) === String(studentId));
+    if (fbUser) {
+      fbUser.profile_image_url = profileUrl;
+      fbUser.face_embedding = null;
+    }
+
+    return res.json({
+      success: true,
+      profile_image_url: profileUrl,
+      message: 'Đã cập nhật ảnh hồ sơ khuôn mặt cho sinh viên thành công!'
+    });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể cập nhật ảnh hồ sơ khuôn mặt: ' + err.message });
   }
 };

@@ -639,3 +639,130 @@ exports.publicChangePassword = async (req, res) => {
     });
   }
 };
+
+/**
+ * Lấy thông tin hồ sơ người dùng hiện tại (bao gồm trạng thái ảnh khuôn mặt)
+ */
+exports.getCurrentUser = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    const username = req.user?.username;
+    let user = null;
+
+    try {
+      const [rows] = await pool.query(
+        `SELECT u.id, u.username, u.full_name, u.email, u.profile_image_url, u.face_embedding, u.is_active, r.role_name
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.id = ? OR u.username = ?
+         LIMIT 1`,
+        [userId || 0, username || ""]
+      );
+      user = rows?.[0] || null;
+    } catch (dbErr) {
+      console.warn("Lỗi truy vấn getCurrentUser:", dbErr.message);
+    }
+
+    if (!user) {
+      user = (fallbackStore.users || []).find(
+        (u) => (userId && u.id === userId) || (username && u.username === username)
+      ) || null;
+    }
+
+    if (!user) {
+      return res.status(404).json({ message: "Không tìm thấy tài khoản người dùng." });
+    }
+
+    return res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        studentCode: user.username,
+        full_name: user.full_name,
+        email: user.email,
+        profile_image_url: user.profile_image_url || null,
+        face_embedding: user.face_embedding || null,
+        has_face_profile: Boolean(user.profile_image_url),
+        role_name: user.role_name || req.user?.role_name || "STUDENT"
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Lỗi tải hồ sơ người dùng: " + error.message });
+  }
+};
+
+/**
+ * Sinh viên cập nhật ảnh hồ sơ khuôn mặt LẦN ĐẦU TIÊN
+ * Chỉ cho phép thực hiện 1 lần duy nhất; về sau chỉ Giảng viên mới có quyền thay đổi.
+ */
+exports.uploadStudentFaceProfile = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    const username = req.user?.username || "student";
+    const { imageBase64, faceSignature, faceEmbedding } = req.body || {};
+
+    if (!imageBase64 || typeof imageBase64 !== "string" || !imageBase64.includes("base64,")) {
+      return res.status(400).json({ message: "Vui lòng chụp hoặc chọn ảnh khuôn mặt hợp lệ." });
+    }
+
+    // Kiểm tra xem sinh viên đã có ảnh hồ sơ khuôn mặt chưa
+    let existingImage = null;
+    try {
+      const [rows] = await pool.query(
+        `SELECT id, profile_image_url FROM users WHERE id = ? OR username = ? LIMIT 1`,
+        [userId || 0, username]
+      );
+      if (rows?.[0]?.profile_image_url) {
+        existingImage = rows[0].profile_image_url;
+      }
+    } catch (dbErr) {
+      console.warn("Lỗi kiểm tra ảnh hồ sơ trong MySQL:", dbErr.message);
+    }
+
+    if (existingImage) {
+      return res.status(403).json({
+        message: "Ảnh hồ sơ khuôn mặt đã được đăng ký trước đó. Chỉ Giảng viên mới có quyền thay đổi ảnh hồ sơ khuôn mặt."
+      });
+    }
+
+    const fs = require("fs");
+    const path = require("path");
+    const safeUser = String(username).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const base64Data = imageBase64.split("base64,")[1];
+    const fileName = `profile_${safeUser}_${Date.now()}.jpg`;
+    const profileDir = path.join(__dirname, "..", "uploads", "profiles");
+    if (!fs.existsSync(profileDir)) fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(path.join(profileDir, fileName), Buffer.from(base64Data, "base64"));
+
+    const profileUrl = `/uploads/profiles/${fileName}`;
+    const sigPayload = faceSignature || faceEmbedding;
+    const embeddingStr = Array.isArray(sigPayload) ? JSON.stringify(sigPayload) : null;
+
+    try {
+      await pool.query(
+        `UPDATE users SET profile_image_url = ?, face_embedding = COALESCE(?, face_embedding) WHERE id = ? OR username = ?`,
+        [profileUrl, embeddingStr, userId || 0, username]
+      );
+    } catch (dbErr) {
+      console.warn("Lỗi lưu ảnh hồ sơ vào MySQL:", dbErr.message);
+    }
+
+    const fbUser = (fallbackStore.users || []).find(
+      (u) => (userId && u.id === userId) || u.username === username
+    );
+    if (fbUser) {
+      fbUser.profile_image_url = profileUrl;
+      if (embeddingStr) fbUser.face_embedding = embeddingStr;
+    }
+
+    return res.status(200).json({
+      success: true,
+      profile_image_url: profileUrl,
+      has_face_profile: true,
+      message: "Đã cập nhật ảnh hồ sơ khuôn mặt thành công!"
+    });
+  } catch (error) {
+    console.error("Lỗi lưu ảnh hồ sơ khuôn mặt:", error);
+    return res.status(500).json({ message: "Không thể lưu ảnh hồ sơ khuôn mặt: " + error.message });
+  }
+};
