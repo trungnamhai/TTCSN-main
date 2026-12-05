@@ -33,7 +33,7 @@ export default function TeacherLogin({ onLoginSuccess, onSwitchToStudent }) {
       const savedPass = localStorage.getItem(`sample_pwd_${trimmedUser}`) || '123456789';
       const uLower = trimmedUser.toLowerCase();
       if (
-        (uLower === 'thsphamtheanh' || uLower === 'gv001' || uLower === 'anhpt') &&
+        uLower === 'thsphamtheanh' &&
         (password === savedPass || password === '123456789')
       ) {
         onLoginSuccess({
@@ -41,8 +41,8 @@ export default function TeacherLogin({ onLoginSuccess, onSwitchToStudent }) {
           teacher: {
             id: 1,
             username: trimmedUser,
-            full_name: uLower === 'thsphamtheanh' ? 'ThS. Phạm Thế Anh' : uLower === 'anhpt' ? 'ThS. Phạm Thế Anh' : 'TS. Nguyễn Văn Giám Thị',
-            email: `${uLower}@examguard.edu.vn`,
+            full_name: 'ThS. Phạm Thế Anh',
+            email: 'thphamtheanh@examguard.edu.vn',
             role_name: 'TEACHER'
           }
         });

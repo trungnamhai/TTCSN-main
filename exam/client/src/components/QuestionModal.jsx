@@ -237,7 +237,7 @@ export default function QuestionModal({
                 onChange={(e) => setSubjectId(e.target.value)}
               >
                 {subjects.length === 0 ? (
-                  <option value={1}>IT4010 — An toàn thông tin</option>
+                  <option value={1}>BS6002 — Giải tích</option>
                 ) : (
                   subjects.map((s) => (
                     <option key={s.id} value={s.id}>

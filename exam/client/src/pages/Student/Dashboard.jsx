@@ -36,112 +36,11 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
     };
   }, [authData]);
 
-  // 2. Danh sách ca thi từ API / Fallback
-  const [allSessions, setAllSessions] = useState([
-    {
-      id: 1,
-      session_id: 1,
-      session_code: 'EXAM88',
-      title: 'Kiểm tra giữa kỳ: An toàn thông tin & Khảo thí AI',
-      subject_name: 'An toàn và Bảo mật Hệ thống Thông tin',
-      subject_code: 'IT4010',
-      room: 'Phòng Máy 302 - Tòa A',
-      exam_date: '12/11/2026',
-      time_range: '08:00 - 08:30',
-      duration_minutes: 30,
-      total_questions: 20,
-      passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Vào thi ngay',
-      security_config: {
-        require_face_check: true,
-        detect_tab_switch: true,
-        require_fullscreen: true,
-        prevent_copy_paste: true
-      }
-    },
-    {
-      id: 2,
-      session_id: 2,
-      session_code: 'IT6012_WEB',
-      title: 'Thi kết thúc học phần: Lập trình Web nâng cao',
-      subject_name: 'Công nghệ Web & Frameworks',
-      subject_code: 'IT6012',
-      room: 'Phòng Máy 405 - Tòa B',
-      exam_date: '15/11/2026',
-      time_range: '09:00 - 10:30',
-      duration_minutes: 90,
-      total_questions: 40,
-      passing_score: 5.0,
-      status: 'UPCOMING',
-      status_label: 'Sắp diễn ra',
-      security_config: {
-        require_face_check: true,
-        detect_tab_switch: true,
-        require_fullscreen: true,
-        prevent_copy_paste: true
-      }
-    },
-    {
-      id: 3,
-      session_id: 3,
-      session_code: 'IT6025_CSDL',
-      title: 'Khảo thí đánh giá định kỳ: Hệ quản trị Cơ sở dữ liệu',
-      subject_name: 'Cơ sở dữ liệu nâng cao',
-      subject_code: 'IT6025',
-      room: 'Phòng Máy 201 - Tòa A',
-      exam_date: '20/11/2026',
-      time_range: '14:00 - 15:00',
-      duration_minutes: 60,
-      total_questions: 30,
-      passing_score: 5.0,
-      status: 'UPCOMING',
-      status_label: 'Sắp diễn ra',
-      security_config: {
-        require_face_check: true,
-        detect_tab_switch: true,
-        require_fullscreen: true,
-        prevent_copy_paste: false
-      }
-    }
-  ]);
+  // 2. Danh sách ca thi từ API
+  const [allSessions, setAllSessions] = useState([]);
 
   // 3. Lịch sử bài thi đã nộp
-  const [recentAttempts, setRecentAttempts] = useState([
-    {
-      attempt_id: 101,
-      session_code: 'IT6025_PREV',
-      exam_title: 'Kiểm tra Thực hành: Truy vấn SQL nâng cao',
-      subject_name: 'Cơ sở dữ liệu nâng cao',
-      submit_time: '08/11/2026 14:45',
-      total_score: 9.0,
-      status: 'SUBMITTED',
-      status_label: 'Đã hoàn thành',
-      passed: true
-    },
-    {
-      attempt_id: 102,
-      session_code: 'IT4010_QUIZ',
-      exam_title: 'Đánh giá định kỳ: Mã hóa đối xứng AES & RSA',
-      subject_name: 'An toàn thông tin',
-      submit_time: '01/11/2026 09:20',
-      total_score: 8.5,
-      status: 'SUBMITTED',
-      status_label: 'Đã hoàn thành',
-      passed: true
-    },
-    {
-      attempt_id: 103,
-      session_code: 'CS101_MID',
-      exam_title: 'Cấu trúc dữ liệu và Giải thuật',
-      subject_name: 'Khoa học máy tính',
-      submit_time: '24/10/2026 15:30',
-      total_score: 8.0,
-      status: 'SUBMITTED',
-      status_label: 'Đã hoàn thành',
-      passed: true
-    }
-  ]);
+  const [recentAttempts, setRecentAttempts] = useState([]);
 
   // 4. Fetch danh sách ca thi & lịch sử thi từ backend
   const fetchStudentData = async () => {
@@ -153,14 +52,14 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
         apiRequest('/exam/attempts', { token: studentInfo.token })
       ]);
 
-      if (sesData.status === 'fulfilled' && Array.isArray(sesData.value?.sessions) && sesData.value.sessions.length > 0) {
+      if (sesData.status === 'fulfilled' && Array.isArray(sesData.value?.sessions)) {
         setAllSessions(sesData.value.sessions);
       }
-      if (attData.status === 'fulfilled' && Array.isArray(attData.value?.attempts) && attData.value.attempts.length > 0) {
+      if (attData.status === 'fulfilled' && Array.isArray(attData.value?.attempts)) {
         setRecentAttempts(attData.value.attempts);
       }
     } catch {
-      // Dùng fallback store có sẵn
+      // Bỏ qua lỗi mạng tạm thời
     } finally {
       setLoading(false);
     }

@@ -76,7 +76,7 @@ exports.startExamAttempt = async (req, res) => {
         session_code: sessionObj?.session_code || 'EXAM88',
         exam_title: sessionObj?.title || 'Kiểm tra trắc nghiệm trực tuyến',
         subject_name: sessionObj?.subject_name || 'Khảo thí AI',
-        subject_code: sessionObj?.subject_code || 'IT4010',
+        subject_code: sessionObj?.subject_code || 'BS6002',
         start_time: new Date().toISOString(),
         submit_time: null,
         total_score: null,
@@ -227,7 +227,9 @@ exports.getStudentAttempts = async (req, res) => {
       const [rows] = await pool.query(`
         SELECT ea.id AS attempt_id, ea.session_id, ea.user_id, ea.start_time, ea.submit_time,
                ea.total_score, ea.status,
-               es.session_code, es.exam_date, es.time_range,
+               es.session_code,
+               DATE_FORMAT(es.start_time, '%d/%m/%Y') AS exam_date,
+               CONCAT(DATE_FORMAT(es.start_time, '%H:%i'), ' - ', DATE_FORMAT(es.end_time, '%H:%i')) AS time_range,
                e.title AS exam_title, e.duration_minutes, e.total_questions, e.passing_score,
                s.subject_code, s.subject_name,
                (SELECT COUNT(*) FROM proctoring_logs pl WHERE pl.attempt_id = ea.id) AS violation_count
@@ -246,7 +248,7 @@ exports.getStudentAttempts = async (req, res) => {
       }));
     } catch {
       attempts = (fallbackStore.attempts || [])
-        .filter((a) => a.user_id === userId || !a.user_id || a.user_id === 3)
+        .filter((a) => a.user_id === userId)
         .map((a) => ({
           ...a,
           attempt_id: a.id,

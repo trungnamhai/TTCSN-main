@@ -2,15 +2,15 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
     "ai-service": {
-      "root": "examguard-fullstack-vscode/ai-service",
+      "root": "exam/ai-service",
       "framework": "fastapi"
     },
     "client": {
-      "root": "examguard-fullstack-vscode/client",
+      "root": "exam/client",
       "framework": "vite"
     },
     "server": {
-      "root": "examguard-fullstack-vscode/server",
+      "root": "exam/server",
       "framework": "express"
     }
   },

@@ -32,7 +32,7 @@ export default function SubjectModal({ isOpen, subject, onClose, token, onSubjec
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!subjectCode.trim()) {
-      setErrorMsg('Vui lòng nhập mã môn học / chủ đề (VD: IT4010).');
+      setErrorMsg('Vui lòng nhập mã môn học / chủ đề (VD: BS6002).');
       return;
     }
     if (!subjectName.trim()) {
@@ -105,7 +105,7 @@ export default function SubjectModal({ isOpen, subject, onClose, token, onSubjec
               <input
                 type="text"
                 className="eg-input eg-monospace-input"
-                placeholder="VD: IT4010, CS101..."
+                placeholder="VD: BS6002, IT6039..."
                 value={subjectCode}
                 onChange={(e) => setSubjectCode(e.target.value.toUpperCase())}
                 autoFocus

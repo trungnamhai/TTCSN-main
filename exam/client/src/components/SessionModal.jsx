@@ -184,7 +184,7 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
                 }}
               >
                 {exams.length === 0 ? (
-                  <option value={1}>Đề thi mẫu mặc định (IT4010)</option>
+                  <option value={1}>Đề thi mẫu mặc định (BS6002)</option>
                 ) : (
                   exams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
