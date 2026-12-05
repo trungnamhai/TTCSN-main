@@ -361,8 +361,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 8,
       in_progress_count: 1,
       submitted_count: 1
@@ -378,8 +378,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -395,8 +395,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -412,8 +412,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -429,8 +429,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -446,8 +446,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 25,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -463,8 +463,8 @@ const fallbackStore = {
       duration_minutes: 60,
       total_questions: 30,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -480,8 +480,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 25,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -497,8 +497,8 @@ const fallbackStore = {
       duration_minutes: 45,
       total_questions: 20,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -514,8 +514,8 @@ const fallbackStore = {
       duration_minutes: 60,
       total_questions: 30,
       passing_score: 5.0,
-      status: 'OPEN',
-      status_label: 'Đang mở / Đang thi',
+      status: 'CLOSED',
+      status_label: 'Đã đóng',
       total_students: 40,
       in_progress_count: 0,
       submitted_count: 0
@@ -715,48 +715,9 @@ const fallbackStore = {
     101: { 1: 1, 2: 5, 3: 9, 4: 13, 5: 17 },
     102: { 1: 1, 2: 5, 3: 9, 4: 13, 5: 18 }
   },
-  proctoringLogs: [
-    {
-      id: 101,
-      attempt_id: 1,
-      student_code: 'SV2026001',
-      full_name: 'Minh Nhật',
-      violation_type: 'MULTIPLE_FACES',
-      euclidean_distance: 0.68,
-      evidence_image_path: '/uploads/evidence_two_faces_demo.jpg',
-      timestamp: new Date().toISOString()
-    }
-  ],
-  checkinRequests: [
-    {
-      id: 1,
-      student_id: 2,
-      student_code: '2024603201',
-      full_name: 'Bùi Minh Nhật',
-      session_code: 'BS6002_CA1',
-      session_title: 'Kiểm tra học phần: Giải tích',
-      snapshot_url: '/uploads/evidence_default.jpg',
-      mic_ready: true,
-      camera_ready: true,
-      face_count: 1,
-      euclidean_distance: 0.25,
-      status: 'APPROVED',
-      created_at: new Date().toISOString()
-    }
-  ],
-  supportRequests: [
-    {
-      id: 1,
-      student_code: '2024604243',
-      full_name: 'Trần Văn Trung',
-      session_code: 'EXAM203',
-      category: 'REENTRY_REQUEST',
-      message: 'Em bị rớt mạng chập chờn, xin thầy/cô hỗ trợ duyệt cho em tiếp tục làm bài thi.',
-      status: 'PENDING',
-      reply_message: null,
-      created_at: new Date().toISOString()
-    }
-  ]
+  proctoringLogs: [],
+  checkinRequests: [],
+  supportRequests: []
 };
 
 async function findStudentAndSession(studentCode, sessionCode) {

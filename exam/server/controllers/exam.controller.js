@@ -10,9 +10,28 @@ function shuffleArray(arr) {
 }
 
 exports.startExamAttempt = async (req, res) => {
-  const { id: userId, session_id: sessionId } = req.user;
+  const userId = req.user?.id || 1;
+  let sessionId = req.body?.sessionId || req.body?.session_id || req.user?.session_id;
+  const sessionCode = req.body?.sessionCode || req.body?.session_code;
 
   try {
+    if (!sessionId && sessionCode) {
+      const [sesRows] = await pool.query(
+        `SELECT id FROM exam_sessions WHERE session_code = ? LIMIT 1`,
+        [sessionCode]
+      );
+      if (sesRows.length > 0) sessionId = sesRows[0].id;
+    }
+    if (!sessionId) {
+      const [activeRows] = await pool.query(
+        `SELECT id FROM exam_sessions WHERE is_active = TRUE ORDER BY id ASC LIMIT 1`
+      );
+      if (activeRows.length > 0) sessionId = activeRows[0].id;
+    }
+    if (!sessionId) {
+      sessionId = 1;
+    }
+
     // 1. Tạo hoặc lấy lượt thi hiện tại trong MySQL
     await pool.query(
       `INSERT INTO exam_attempts (user_id, session_id, status)
@@ -26,7 +45,17 @@ exports.startExamAttempt = async (req, res) => {
       [userId, sessionId]
     );
 
-    // 2. Lấy danh sách câu hỏi và đáp án (KHÔNG gửi cột is_correct về client!)
+    // 2. Lấy cấu hình số câu hỏi của đề thi và danh sách câu hỏi/đáp án (luôn đảo thứ tự câu & đáp án)
+    const [[examMeta]] = await pool.query(
+      `SELECT e.total_questions
+       FROM exam_sessions es
+       JOIN exams e ON es.exam_id = e.id
+       WHERE es.id = ?
+       LIMIT 1`,
+      [sessionId]
+    );
+    const configuredLimit = Number(examMeta?.total_questions || 0);
+
     const [qRows] = await pool.query(
       `SELECT q.id, q.content, q.question_type, q.difficulty_level
        FROM questions q
@@ -36,8 +65,11 @@ exports.startExamAttempt = async (req, res) => {
       [sessionId]
     );
 
+    const shuffledRows = shuffleArray(qRows);
+    const selectedRows = configuredLimit > 0 ? shuffledRows.slice(0, configuredLimit) : shuffledRows;
+
     const questions = [];
-    for (const q of qRows) {
+    for (const q of selectedRows) {
       const [aRows] = await pool.query(
         `SELECT id, question_id, answer_text FROM answers WHERE question_id = ?`,
         [q.id]
@@ -60,7 +92,7 @@ exports.startExamAttempt = async (req, res) => {
 
     return res.json({
       attempt,
-      questions: shuffleArray(questions),
+      questions,
       savedAnswers,
       source: 'MYSQL'
     });
@@ -122,7 +154,25 @@ exports.startExamAttempt = async (req, res) => {
 
 exports.saveAnswer = async (req, res) => {
   const { attemptId, questionId, selectedAnswerId } = req.body;
+  const userId = req.user?.id;
+  if (!attemptId || !questionId || !selectedAnswerId) {
+    return res.status(400).json({ message: 'Thiếu thông tin câu trả lời.' });
+  }
   try {
+    const [[attempt]] = await pool.query(
+      `SELECT id, user_id, status FROM exam_attempts WHERE id = ? LIMIT 1`,
+      [attemptId]
+    );
+    if (!attempt) {
+      return res.status(404).json({ message: 'Không tìm thấy lượt thi.' });
+    }
+    if (req.user?.role_name !== 'TEACHER' && Number(attempt.user_id) !== Number(userId)) {
+      return res.status(403).json({ message: 'Không có quyền lưu đáp án cho lượt thi này.' });
+    }
+    if (attempt.status !== 'IN_PROGRESS') {
+      return res.status(400).json({ message: 'Bài thi đã kết thúc, không thể thay đổi đáp án.' });
+    }
+
     await pool.query(
       `INSERT INTO attempt_details (attempt_id, question_id, selected_answer_id)
        VALUES (?, ?, ?)
@@ -141,10 +191,26 @@ exports.saveAnswer = async (req, res) => {
 
 exports.submitExam = async (req, res) => {
   const { attemptId, answers = {} } = req.body;
+  const userId = req.user?.id;
 
   try {
+    const [[attempt]] = await pool.query(
+      `SELECT id, user_id, status FROM exam_attempts WHERE id = ? LIMIT 1`,
+      [attemptId]
+    );
+    if (!attempt) {
+      return res.status(404).json({ message: 'Không tìm thấy lượt thi.' });
+    }
+    if (req.user?.role_name !== 'TEACHER' && Number(attempt.user_id) !== Number(userId)) {
+      return res.status(403).json({ message: 'Bạn không có quyền nộp lượt thi này.' });
+    }
+    if (attempt.status !== 'IN_PROGRESS') {
+      return res.status(400).json({ message: 'Bài thi này đã được nộp trước đó.' });
+    }
+
     // Lưu toàn bộ đáp án lần cuối
     for (const [qId, aId] of Object.entries(answers)) {
+      if (!qId || !aId) continue;
       await pool.query(
         `INSERT INTO attempt_details (attempt_id, question_id, selected_answer_id)
          VALUES (?, ?, ?)
@@ -153,18 +219,35 @@ exports.submitExam = async (req, res) => {
       );
     }
 
-    // Tính điểm trên Backend từ bảng answers trong MySQL
+    // Tính điểm trên Backend từ bảng answers trong MySQL (đảm bảo đáp án thuộc đúng câu hỏi)
     const [correctRows] = await pool.query(
       `SELECT ad.question_id, ad.selected_answer_id, a.is_correct
        FROM attempt_details ad
-       LEFT JOIN answers a ON ad.selected_answer_id = a.id
+       LEFT JOIN answers a ON ad.selected_answer_id = a.id AND a.question_id = ad.question_id
        WHERE ad.attempt_id = ?`,
       [attemptId]
     );
 
-    const totalQuestions = fallbackStore.questions.length;
+    const [metaRows] = await pool.query(
+      `SELECT e.total_questions, e.passing_score,
+              (SELECT COUNT(*) FROM questions q WHERE q.subject_id = e.subject_id) AS actual_count
+       FROM exam_attempts ea
+       JOIN exam_sessions es ON ea.session_id = es.id
+       JOIN exams e ON es.exam_id = e.id
+       WHERE ea.id = ?
+       LIMIT 1`,
+      [attemptId]
+    );
+
+    const actualCount = Number(metaRows?.[0]?.actual_count || 0);
+    const configuredTotal = Number(metaRows?.[0]?.total_questions || 0);
+    const dbTotal = actualCount > 0 && configuredTotal > 0
+      ? Math.min(actualCount, configuredTotal)
+      : (configuredTotal || actualCount);
+    const passingScore = Number(metaRows?.[0]?.passing_score ?? 5.0);
+    const totalQuestions = Math.max(1, Number(dbTotal || fallbackStore.questions.length || 1));
     const correctCount = correctRows.filter(r => r.is_correct === 1 || r.is_correct === true).length;
-    const score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
+    const score = Math.min(10, Number(((correctCount / totalQuestions) * 10).toFixed(2)));
 
     await pool.query(
       `UPDATE exam_attempts
@@ -179,7 +262,7 @@ exports.submitExam = async (req, res) => {
       correctCount,
       totalQuestions,
       totalScore: score,
-      passed: score >= 5.0,
+      passed: score >= passingScore,
       submitTime: new Date().toISOString()
     });
   } catch (err) {
@@ -280,7 +363,9 @@ exports.getAttemptDetail = async (req, res) => {
       `, [id]);
       attempt = att;
       const [detailRows] = await pool.query(`
-        SELECT ad.*, q.content, q.question_code, a.answer_text, a.is_correct
+        SELECT ad.*, q.content, CONCAT('Q_', q.id) AS question_code,
+               a.answer_text, a.answer_text AS selected_text, a.is_correct,
+               (SELECT ans.answer_text FROM answers ans WHERE ans.question_id = q.id AND ans.is_correct = 1 LIMIT 1) AS correct_text
         FROM attempt_details ad
         JOIN questions q ON ad.question_id = q.id
         LEFT JOIN answers a ON ad.selected_answer_id = a.id
@@ -313,6 +398,10 @@ exports.getAttemptDetail = async (req, res) => {
 
     if (!attempt) {
       return res.status(404).json({ message: 'Không tìm thấy lượt thi' });
+    }
+
+    if (req.user?.role_name !== 'TEACHER' && Number(attempt.user_id) !== Number(userId)) {
+      return res.status(403).json({ message: 'Bạn không có quyền xem chi tiết lượt thi này.' });
     }
 
     return res.json({ attempt, details, logs });
@@ -351,7 +440,8 @@ exports.getStudentSessions = async (req, res) => {
 
 exports.submitCheckin = async (req, res) => {
   const userId = req.user?.id || 3;
-  const studentCode = req.body?.studentCode || req.user?.username || 'SV2026001';
+  const studentCode = req.user?.username || req.body?.studentCode || 'SV2026001';
+  const safeStudentCode = String(studentCode).replace(/[^a-zA-Z0-9_-]/g, '_');
   let fullName = req.body?.fullName || req.user?.full_name;
 
   if (!fullName) {
@@ -386,7 +476,7 @@ exports.submitCheckin = async (req, res) => {
       const fs = require('fs');
       const path = require('path');
       const base64Data = imageBase64.split('base64,')[1];
-      const fileName = `checkin_${studentCode}_${Date.now()}.jpg`;
+      const fileName = `checkin_${safeStudentCode}_${Date.now()}.jpg`;
       const uploadDir = path.join(__dirname, '..', 'uploads');
       if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
       fs.writeFileSync(path.join(uploadDir, fileName), Buffer.from(base64Data, 'base64'));
@@ -425,7 +515,6 @@ exports.submitCheckin = async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.to('TEACHERS').emit('teacher:new_checkin_request', newReq);
-      io.emit('teacher:new_checkin_request', newReq);
     }
   } catch (err) {
     console.warn('Lỗi emit socket checkin:', err.message);
@@ -455,7 +544,7 @@ exports.getCheckinStatus = async (req, res) => {
     status: userReq.status,
     checkinId: userReq.id,
     reason: userReq.reject_reason || null,
-    updated_at: userReq.updated_at || userReq.created_at
+    updated_at: userReq.decided_at || userReq.updated_at || userReq.created_at
   });
 };
 
@@ -489,7 +578,7 @@ exports.submitSupportRequest = async (req, res) => {
 
   const io = req.app.get('io');
   if (io) {
-    io.emit('teacher:new_support_request', newRequest);
+    io.to('TEACHERS').emit('teacher:new_support_request', newRequest);
   }
 
   return res.json({

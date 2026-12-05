@@ -132,7 +132,7 @@ export default function AttemptDetailModal({ isOpen, onClose, attemptId, token }
                           <div className="eg-ans-row">
                             <span className="eg-ans-lbl">Phương án bạn chọn:</span>
                             <span className={`eg-ans-val ${ok ? 'ok-val' : 'wrong-val'}`}>
-                              {q.selected_text || 'Chưa trả lời'}
+                              {q.selected_text || q.answer_text || 'Chưa trả lời'}
                             </span>
                           </div>
                           {!ok && q.correct_text && (

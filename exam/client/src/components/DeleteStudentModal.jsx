@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../services/api';
 import './DeleteStudentModal.css';
 
@@ -11,6 +11,10 @@ export default function DeleteStudentModal({
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen) setError('');
+  }, [isOpen, student]);
 
   if (!isOpen || !student) return null;
 

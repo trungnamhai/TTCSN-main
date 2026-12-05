@@ -2,24 +2,16 @@ import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../services/api';
 import './ExamModal.css';
 
-export default function ExamModal({ isOpen, exam, subjects = [], onClose, token, onExamSaved }) {
+export default function ExamModal({ isOpen, exam, subjects = [], defaultSubjectId = '', existingExams = [], onClose, token, onExamSaved }) {
   const isEditing = Boolean(exam && exam.id);
 
   const [examCode, setExamCode] = useState('');
   const [title, setTitle] = useState('');
   const [subjectId, setSubjectId] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(60);
-  const [totalQuestions, setTotalQuestions] = useState(20);
+  const [totalQuestions, setTotalQuestions] = useState(40);
   const [passingScore, setPassingScore] = useState(5.0);
   const [status, setStatus] = useState('ACTIVE');
-
-  // Matrix & Shuffle config
-  const [shuffleQuestions, setShuffleQuestions] = useState(true);
-  const [shuffleAnswers, setShuffleAnswers] = useState(true);
-  const [easyCount, setEasyCount] = useState(8);
-  const [mediumCount, setMediumCount] = useState(8);
-  const [hardCount, setHardCount] = useState(4);
-  const [variantsCount, setVariantsCount] = useState(4);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -31,37 +23,29 @@ export default function ExamModal({ isOpen, exam, subjects = [], onClose, token,
         setTitle(exam.title || '');
         setSubjectId(exam.subject_id || (subjects[0]?.id || ''));
         setDurationMinutes(exam.duration_minutes || 60);
-        setTotalQuestions(exam.total_questions || 20);
+        setTotalQuestions(exam.total_questions || 40);
         setPassingScore(exam.passing_score !== undefined ? exam.passing_score : 5.0);
         setStatus(exam.status || 'ACTIVE');
-        setShuffleQuestions(exam.shuffle_questions !== undefined ? Boolean(exam.shuffle_questions) : true);
-        setShuffleAnswers(exam.shuffle_answers !== undefined ? Boolean(exam.shuffle_answers) : true);
-        setEasyCount(exam.easy_count !== undefined ? exam.easy_count : 8);
-        setMediumCount(exam.medium_count !== undefined ? exam.medium_count : 8);
-        setHardCount(exam.hard_count !== undefined ? exam.hard_count : 4);
-        setVariantsCount(exam.variants_count !== undefined ? exam.variants_count : 4);
       } else {
-        setExamCode(`EXAM_${Date.now().toString().slice(-4)}`);
-        setTitle('');
-        setSubjectId(subjects[0]?.id || '');
+        const initSubjId = defaultSubjectId || subjects[0]?.id || '';
+        const subjObj = subjects.find((s) => String(s.id) === String(initSubjId));
+        const subjExamsCount = (existingExams || []).filter(
+          (ex) => String(ex.subject_id) === String(initSubjId)
+        ).length;
+        const nextNum = subjExamsCount + 1;
+        setSubjectId(initSubjId);
+        setExamCode(subjObj ? `${subjObj.subject_code}_DE${nextNum}` : `EXAM_${Date.now().toString().slice(-4)}`);
+        setTitle(`Đề ${nextNum}`);
         setDurationMinutes(60);
-        setTotalQuestions(20);
+        setTotalQuestions(40);
         setPassingScore(5.0);
         setStatus('ACTIVE');
-        setShuffleQuestions(true);
-        setShuffleAnswers(true);
-        setEasyCount(8);
-        setMediumCount(8);
-        setHardCount(4);
-        setVariantsCount(4);
       }
       setErrorMsg('');
     }
-  }, [isOpen, exam, subjects]);
+  }, [isOpen, exam, subjects, defaultSubjectId, existingExams]);
 
   if (!isOpen) return null;
-
-  const currentMatrixSum = Number(easyCount) + Number(mediumCount) + Number(hardCount);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -82,19 +66,20 @@ export default function ExamModal({ isOpen, exam, subjects = [], onClose, token,
     setErrorMsg('');
 
     try {
+      const numQ = Number(totalQuestions);
       const payload = {
         exam_code: examCode.trim() || `EXAM_${Date.now().toString().slice(-4)}`,
         title: title.trim(),
-        subject_id: subjectId,
+        subject_id: subjectId || (subjects[0]?.id || 1),
         duration_minutes: Number(durationMinutes),
-        total_questions: Number(totalQuestions),
+        total_questions: numQ,
         passing_score: Number(passingScore),
-        shuffle_questions: shuffleQuestions,
-        shuffle_answers: shuffleAnswers,
-        easy_count: Number(easyCount),
-        medium_count: Number(mediumCount),
-        hard_count: Number(hardCount),
-        variants_count: Number(variantsCount),
+        shuffle_questions: true,
+        shuffle_answers: true,
+        easy_count: 0,
+        medium_count: numQ,
+        hard_count: 0,
+        variants_count: 4,
         status
       };
 
@@ -133,10 +118,10 @@ export default function ExamModal({ isOpen, exam, subjects = [], onClose, token,
         <div className="eg-modal-header">
           <div>
             <h3 className="eg-modal-title">
-              {isEditing ? 'Sửa cấu trúc đề thi & Ma trận trộn đề' : 'Tạo bộ đề thi gốc & Cấu hình ma trận trộn đề'}
+              {isEditing ? 'Sửa thông tin bộ đề thi' : 'Tạo bộ đề thi mới'}
             </h3>
             <p className="eg-modal-subtitle">
-              Định hình ma trận phân bổ độ khó, thời lượng thi và cơ chế hoán vị câu hỏi/đáp án.
+              Thiết lập môn học, thời lượng và số lượng câu hỏi. Đề thi luôn tự động đảo thứ tự câu hỏi và đáp án.
             </p>
           </div>
           <button type="button" className="eg-modal-close" onClick={onClose} title="Đóng">✕</button>
@@ -236,106 +221,12 @@ export default function ExamModal({ isOpen, exam, subjects = [], onClose, token,
             </div>
           </div>
 
-          {/* Group 3: Ma trận trộn đề & hoán vị câu hỏi */}
-          <div className="eg-form-section-title">
-            3. Ma trận độ khó & Cơ chế trộn đề tự động
-            {currentMatrixSum !== Number(totalQuestions) && (
-              <span className="eg-matrix-warning-badge">
-                Lưu ý: Tổng số câu ma trận ({currentMatrixSum}) chưa khớp tổng số câu đề ({totalQuestions})
-              </span>
-            )}
-          </div>
-
-          <div className="eg-matrix-grid">
-            <div className="eg-matrix-item is-easy">
-              <label className="eg-matrix-label">Dễ (Easy)</label>
-              <input
-                type="number"
-                min="0"
-                className="eg-input eg-matrix-input"
-                value={easyCount}
-                onChange={(e) => setEasyCount(e.target.value)}
-              />
-              <span className="eg-matrix-ratio">
-                {totalQuestions > 0 ? Math.round((easyCount / totalQuestions) * 100) : 0}%
-              </span>
-            </div>
-
-            <div className="eg-matrix-item is-medium">
-              <label className="eg-matrix-label">Trung bình (Medium)</label>
-              <input
-                type="number"
-                min="0"
-                className="eg-input eg-matrix-input"
-                value={mediumCount}
-                onChange={(e) => setMediumCount(e.target.value)}
-              />
-              <span className="eg-matrix-ratio">
-                {totalQuestions > 0 ? Math.round((mediumCount / totalQuestions) * 100) : 0}%
-              </span>
-            </div>
-
-            <div className="eg-matrix-item is-hard">
-              <label className="eg-matrix-label">Khó (Hard)</label>
-              <input
-                type="number"
-                min="0"
-                className="eg-input eg-matrix-input"
-                value={hardCount}
-                onChange={(e) => setHardCount(e.target.value)}
-              />
-              <span className="eg-matrix-ratio">
-                {totalQuestions > 0 ? Math.round((hardCount / totalQuestions) * 100) : 0}%
-              </span>
-            </div>
-
-            <div className="eg-matrix-item is-variants">
-              <label className="eg-matrix-label">Số mã đề hoán vị</label>
-              <select
-                className="eg-select eg-matrix-input"
-                value={variantsCount}
-                onChange={(e) => setVariantsCount(e.target.value)}
-              >
-                <option value={1}>1 mã đề gốc</option>
-                <option value={2}>2 mã đề (101, 102)</option>
-                <option value={4}>4 mã đề (101 - 104)</option>
-                <option value={8}>8 mã đề (101 - 108)</option>
-              </select>
-              <span className="eg-matrix-ratio">Sinh tự động</span>
-            </div>
-          </div>
-
-          {/* Shuffle Options Checkboxes */}
-          <div className="eg-shuffle-options">
-            <label className="eg-checkbox-label">
-              <input
-                type="checkbox"
-                checked={shuffleQuestions}
-                onChange={(e) => setShuffleQuestions(e.target.checked)}
-              />
-              <span>
-                <strong>Đảo thứ tự câu hỏi (`shuffle_questions`):</strong> Mỗi thí sinh nhận thứ tự câu hỏi ngẫu nhiên trong đề.
-              </span>
-            </label>
-
-            <label className="eg-checkbox-label">
-              <input
-                type="checkbox"
-                checked={shuffleAnswers}
-                onChange={(e) => setShuffleAnswers(e.target.checked)}
-              />
-              <span>
-                <strong>Đảo phương án trả lời (`shuffle_answers`):</strong> Tự động hoán vị vị trí các phương án A, B, C, D chống nhìn bài.
-              </span>
-            </label>
-          </div>
-
           <div className="eg-modal-actions">
             <button type="button" className="eg-btn-cancel" onClick={onClose} disabled={loading}>
               Hủy bỏ
             </button>
             <button type="submit" className="eg-btn-submit" disabled={loading}>
-              {loading ? 'Đang lưu...' : isEditing ? 'Cập nhật bộ đề' : '+ Khởi tạo bộ đề thi'}
+              {loading ? 'Đang lưu...' : isEditing ? 'Cập nhật bộ đề' : '+ Tạo bộ đề thi'}
             </button>
           </div>
         </form>

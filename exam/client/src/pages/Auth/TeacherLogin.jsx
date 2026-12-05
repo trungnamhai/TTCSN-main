@@ -29,26 +29,6 @@ export default function TeacherLogin({ onLoginSuccess, onSwitchToStudent }) {
       });
       onLoginSuccess(data);
     } catch (requestError) {
-      const trimmedUser = username.trim();
-      const savedPass = localStorage.getItem(`sample_pwd_${trimmedUser}`) || '123456789';
-      const uLower = trimmedUser.toLowerCase();
-      if (
-        uLower === 'thsphamtheanh' &&
-        (password === savedPass || password === '123456789')
-      ) {
-        onLoginSuccess({
-          token: `sample-jwt-token-${trimmedUser}`,
-          teacher: {
-            id: 1,
-            username: trimmedUser,
-            full_name: 'ThS. Phạm Thế Anh',
-            email: 'thphamtheanh@examguard.edu.vn',
-            role_name: 'TEACHER'
-          }
-        });
-        return;
-      }
-
       setError(
         requestError instanceof TypeError
           ? 'Không kết nối được máy chủ. Vui lòng kiểm tra mạng và thử lại.'

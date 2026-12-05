@@ -19,7 +19,7 @@ exports.getDashboardOverview = async (req, res) => {
        ORDER BY ea.start_time DESC`
     );
     const [students] = await pool.query(
-      `SELECT u.id, u.username AS student_code, u.full_name, u.email,
+      `SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active,
               latest_attempt.status AS exam_status,
               latest_attempt.start_time,
               latest_attempt.total_score,
@@ -112,7 +112,7 @@ exports.getAssignedSessions = async (req, res) => {
         const term = `%${q.trim()}%`;
         params.push(term, term, term, term);
       }
-      sql += ` GROUP BY es.id ORDER BY es.start_time DESC`;
+      sql += ` GROUP BY es.id, es.session_code, e.title, e.total_questions, e.passing_score, s.subject_name, s.subject_code, es.start_time, es.end_time, e.duration_minutes, es.is_active ORDER BY es.start_time DESC`;
 
       const [rows] = await pool.query(sql, params);
       sessions = rows.map((r) => ({
@@ -146,9 +146,12 @@ exports.getAssignedSessions = async (req, res) => {
             s.subject_code.toLowerCase().includes(lowerQ)
         );
       }
-      if (status && status !== 'ALL') {
-        sessions = sessions.filter((s) => s.status === status);
-      }
+    }
+
+    if (status && status !== 'ALL') {
+      sessions = sessions.filter((s) =>
+        status === 'COMPLETED' ? (s.status === 'COMPLETED' || s.status === 'CLOSED') : s.status === status
+      );
     }
 
     return res.json({ sessions });
@@ -212,9 +215,16 @@ exports.createSession = async (req, res) => {
       if (check.length > 0) {
         return res.status(409).json({ message: `Mã ca thi "${trimmedCode}" đã tồn tại trong CSDL.` });
       }
+      const startDateObj = start_time ? new Date(start_time) : new Date();
+      const endDateObj = end_time ? new Date(end_time) : new Date(Date.now() + duration_minutes * 60000);
       const [insRes] = await pool.query(
         `INSERT INTO exam_sessions (session_code, exam_id, start_time, end_time, is_active) VALUES (?, ?, ?, ?, true)`,
-        [trimmedCode, exam_id || 1, start_time || new Date(), end_time || new Date(Date.now() + duration_minutes * 60000)]
+        [
+          trimmedCode,
+          exam_id || 1,
+          Number.isNaN(startDateObj.getTime()) ? new Date() : startDateObj,
+          Number.isNaN(endDateObj.getTime()) ? new Date(Date.now() + duration_minutes * 60000) : endDateObj
+        ]
       );
       createdId = insRes.insertId;
     } catch (dbErr) {
@@ -297,9 +307,16 @@ exports.updateSession = async (req, res) => {
     }
 
     try {
+      const parsedStart = start_time && !Number.isNaN(new Date(start_time).getTime()) ? new Date(start_time) : null;
+      const parsedEnd = end_time && !Number.isNaN(new Date(end_time).getTime()) ? new Date(end_time) : null;
       await pool.query(
-        `UPDATE exam_sessions SET session_code = COALESCE(?, session_code), exam_id = COALESCE(?, exam_id) WHERE id = ?`,
-        [trimmedCode, exam_id, sessionId]
+        `UPDATE exam_sessions
+         SET session_code = COALESCE(?, session_code),
+             exam_id = COALESCE(?, exam_id),
+             start_time = COALESCE(?, start_time),
+             end_time = COALESCE(?, end_time)
+         WHERE id = ?`,
+        [trimmedCode || null, exam_id || null, parsedStart, parsedEnd, sessionId]
       );
     } catch (dbErr) {
       console.warn('MySQL không khả dụng khi sửa ca thi, cập nhật fallbackStore:', dbErr.message);
@@ -607,7 +624,7 @@ exports.updateQuestion = async (req, res) => {
     }
 
     const updatedQuestion = {
-      id: questionId,
+      id: Number(questionId) || questionId,
       question_code: trimmedCode,
       content: trimmedContent,
       difficulty_level,
@@ -790,7 +807,7 @@ exports.getStudents = async (req, res) => {
   try {
     const { q } = req.query;
     let query = `
-      SELECT u.id, u.username AS student_code, u.full_name, u.email,
+      SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active,
              latest_attempt.status AS exam_status,
              latest_attempt.start_time,
              latest_attempt.total_score,
@@ -891,6 +908,9 @@ exports.updateStudent = async (req, res) => {
         );
       }
     } catch (dbErr) {
+      if (dbErr.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ message: 'Email hoặc thông tin tài khoản bị trùng với học sinh khác.' });
+      }
       console.warn('MySQL không khả dụng khi cập nhật thí sinh:', dbErr.message);
     }
 
@@ -905,7 +925,7 @@ exports.updateStudent = async (req, res) => {
       success: true,
       message: `Đã cập nhật thông tin học sinh "${trimmedName}" thành công!`,
       student: {
-        id: studentId,
+        id: Number(studentId) || studentId,
         full_name: trimmedName,
         email: trimmedEmail,
         has_new_password: Boolean(hashedPassword)
@@ -1007,21 +1027,10 @@ exports.getSubjects = async (req, res) => {
         ORDER BY s.id DESC
       `;
       const [rows] = await pool.query(sql);
-      subjects = rows.map((r) => {
-        let count = Number(r.total_questions) || 0;
-        if (count === 0 && fallbackStore.subjects) {
-          const fbSubj = fallbackStore.subjects.find(
-            (fs) => String(fs.id) === String(r.id) || fs.subject_code === r.subject_code
-          );
-          if (fbSubj && fbSubj.total_questions) {
-            count = fbSubj.total_questions;
-          }
-        }
-        return {
-          ...r,
-          total_questions: count
-        };
-      });
+      subjects = rows.map((r) => ({
+        ...r,
+        total_questions: Number(r.total_questions) || 0
+      }));
     } catch (dbErr) {
       console.warn('MySQL không khả dụng trong getSubjects, lấy từ fallbackStore:', dbErr.message);
       subjects = (fallbackStore.subjects || []).map((s) => {
@@ -1139,7 +1148,7 @@ exports.updateSubject = async (req, res) => {
     }
 
     const updated = {
-      id: subjectId,
+      id: Number(subjectId) || subjectId,
       subject_code: trimmedCode || subjInFallback?.subject_code || 'SUBJ',
       subject_name: trimmedName,
       description: description.trim(),
@@ -1189,8 +1198,8 @@ exports.getExams = async (req, res) => {
     let exams = [];
     try {
       const sql = `
-        SELECT e.id, e.title, e.duration_minutes, e.total_questions, e.passing_score,
-               e.shuffle_questions, e.shuffle_answers,
+        SELECT e.id, e.exam_code, e.title, e.duration_minutes, e.total_questions, e.passing_score,
+               e.shuffle_questions, e.shuffle_answers, e.created_at,
                s.id AS subject_id, s.subject_code, s.subject_name
         FROM exams e
         LEFT JOIN subjects s ON e.subject_id = s.id
@@ -1199,7 +1208,7 @@ exports.getExams = async (req, res) => {
       const [rows] = await pool.query(sql);
       exams = rows.map((r) => ({
         ...r,
-        created_at: '2026-11-01',
+        created_at: r.created_at ? new Date(r.created_at).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
         exam_code: r.exam_code || `EXAM_${r.id}`,
         status: 'ACTIVE',
         variants_count: 4,
@@ -1270,9 +1279,9 @@ exports.createExam = async (req, res) => {
     let createdId = Date.now();
     try {
       const [insRes] = await pool.query(
-        `INSERT INTO exams (title, subject_id, duration_minutes, total_questions, passing_score, shuffle_questions, shuffle_answers)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [trimmedTitle, subject_id || 1, numDuration, numQuestions, numPassing, Boolean(shuffle_questions), Boolean(shuffle_answers)]
+        `INSERT INTO exams (exam_code, title, subject_id, duration_minutes, total_questions, passing_score, shuffle_questions, shuffle_answers)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [trimmedCode, trimmedTitle, subject_id || 1, numDuration, numQuestions, numPassing, true, true]
       );
       createdId = insRes.insertId;
     } catch (dbErr) {
@@ -1346,10 +1355,12 @@ exports.updateExam = async (req, res) => {
     try {
       await pool.query(
         `UPDATE exams
-         SET title = ?, duration_minutes = ?, total_questions = ?, passing_score = ?,
+         SET exam_code = COALESCE(?, exam_code),
+             subject_id = COALESCE(?, subject_id),
+             title = ?, duration_minutes = ?, total_questions = ?, passing_score = ?,
              shuffle_questions = ?, shuffle_answers = ?
          WHERE id = ?`,
-        [trimmedTitle, numDuration, numQuestions, numPassing, Boolean(shuffle_questions), Boolean(shuffle_answers), examId]
+        [exam_code?.trim() || null, subject_id || null, trimmedTitle, numDuration, numQuestions, numPassing, true, true, examId]
       );
     } catch (dbErr) {
       console.warn('MySQL không khả dụng khi sửa bộ đề, cập nhật fallbackStore:', dbErr.message);
@@ -1377,7 +1388,7 @@ exports.updateExam = async (req, res) => {
     }
 
     const updatedExam = exInFallback || {
-      id: examId,
+      id: Number(examId) || examId,
       title: trimmedTitle,
       duration_minutes: numDuration,
       total_questions: numQuestions,
@@ -1593,13 +1604,23 @@ exports.allowResumeExam = async (req, res) => {
     // 1. Cập nhật trạng thái lượt thi trong MySQL nếu có
     try {
       if (user?.id) {
-        await pool.query(
-          `UPDATE exam_attempts
-           SET status = 'IN_PROGRESS'
-           WHERE user_id = ?
-           ORDER BY id DESC LIMIT 1`,
-          [user.id]
-        );
+        if (sessionCode) {
+          await pool.query(
+            `UPDATE exam_attempts ea
+             JOIN exam_sessions es ON ea.session_id = es.id
+             SET ea.status = 'IN_PROGRESS', ea.submit_time = NULL
+             WHERE ea.user_id = ? AND es.session_code = ?`,
+            [user.id, sessionCode]
+          );
+        } else {
+          await pool.query(
+            `UPDATE exam_attempts
+             SET status = 'IN_PROGRESS', submit_time = NULL
+             WHERE user_id = ?
+             ORDER BY id DESC LIMIT 1`,
+            [user.id]
+          );
+        }
       }
     } catch (dbErr) {
       console.warn('Lỗi cập nhật CSDL allowResume:', dbErr.message);
@@ -1707,25 +1728,47 @@ exports.forceSubmitExam = async (req, res) => {
     let score = 0;
     const totalQuestions = fallbackStore.questions?.length || 5;
     let correctCount = 0;
+    let scoredInDb = false;
 
     // Trong MySQL
     try {
       if (user?.id) {
-        const [attRows] = await pool.query(
-          `SELECT id FROM exam_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 1`,
-          [user.id]
-        );
+        const [attRows] = sessionCode
+          ? await pool.query(
+              `SELECT ea.id
+               FROM exam_attempts ea
+               JOIN exam_sessions es ON ea.session_id = es.id
+               WHERE ea.user_id = ? AND es.session_code = ?
+               ORDER BY ea.id DESC LIMIT 1`,
+              [user.id, sessionCode]
+            )
+          : await pool.query(
+              `SELECT id FROM exam_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 1`,
+              [user.id]
+            );
         if (attRows && attRows.length > 0) {
           const attemptId = attRows[0].id;
           const [correctRows] = await pool.query(
             `SELECT ad.question_id, ad.selected_answer_id, a.is_correct
              FROM attempt_details ad
-             LEFT JOIN answers a ON ad.selected_answer_id = a.id
+             LEFT JOIN answers a ON ad.selected_answer_id = a.id AND a.question_id = ad.question_id
              WHERE ad.attempt_id = ?`,
             [attemptId]
           );
+          const [metaRows] = await pool.query(
+            `SELECT e.total_questions,
+                    (SELECT COUNT(*) FROM questions q WHERE q.subject_id = e.subject_id) AS actual_count
+             FROM exam_attempts ea
+             JOIN exam_sessions es ON ea.session_id = es.id
+             JOIN exams e ON es.exam_id = e.id
+             WHERE ea.id = ?
+             LIMIT 1`,
+            [attemptId]
+          );
+          const dbTotal = metaRows?.[0]?.actual_count || metaRows?.[0]?.total_questions || totalQuestions;
           correctCount = (correctRows || []).filter((r) => r.is_correct === 1 || r.is_correct === true).length;
-          score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
+          score = Math.min(10, Number(((correctCount / Math.max(1, Number(dbTotal))) * 10).toFixed(2)));
+          scoredInDb = true;
 
           await pool.query(
             `UPDATE exam_attempts
@@ -1744,15 +1787,18 @@ exports.forceSubmitExam = async (req, res) => {
       (a) => (user?.id && a.user_id === user.id) || a.student_code === studentCode
     );
     if (att) {
-      const savedAnswers = (fallbackStore.attemptDetails && fallbackStore.attemptDetails[att.id]) || {};
-      (fallbackStore.questions || []).forEach((q) => {
-        const chosenId = Number(savedAnswers[q.id]);
-        const correctAns = q.answers?.find((a) => a.is_correct);
-        if (correctAns && chosenId === correctAns.id) {
-          correctCount += 1;
-        }
-      });
-      score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
+      if (!scoredInDb) {
+        correctCount = 0;
+        const savedAnswers = (fallbackStore.attemptDetails && fallbackStore.attemptDetails[att.id]) || {};
+        (fallbackStore.questions || []).forEach((q) => {
+          const chosenId = Number(savedAnswers[q.id]);
+          const correctAns = q.answers?.find((a) => a.is_correct);
+          if (correctAns && chosenId === correctAns.id) {
+            correctCount += 1;
+          }
+        });
+        score = Math.min(10, Number(((correctCount / Math.max(1, totalQuestions)) * 10).toFixed(2)));
+      }
       att.status = 'SUBMITTED';
       att.status_label = 'Đã bị cưỡng chế thu bài';
       att.submit_time = new Date().toISOString();
@@ -1788,7 +1834,11 @@ exports.forceSubmitExam = async (req, res) => {
           totalQuestions,
           timestamp: new Date().toISOString()
         });
-        io.emit('proctoring:violation_alert', logItem);
+        io.to('TEACHERS').emit('proctoring:violation_alert', logItem);
+        io.to('TEACHERS').emit('proctoring:camera_stopped', {
+          studentCode,
+          timestamp: new Date().toISOString()
+        });
       }
     } catch (sErr) {
       console.warn('Lỗi emit socket forceSubmit:', sErr.message);
@@ -1805,5 +1855,52 @@ exports.forceSubmitExam = async (req, res) => {
   } catch (err) {
     console.error('Lỗi khi cưỡng chế thu bài:', err);
     return res.status(500).json({ message: 'Không thể cưỡng chế thu bài: ' + err.message });
+  }
+};
+
+// ==========================================
+// LÀM SẠCH CÁC DANH SÁCH GIÁM SÁT (CHECK-IN, HỖ TRỢ, NHẬT KÝ VI PHẠM)
+// ==========================================
+exports.clearCheckinRequests = async (req, res) => {
+  try {
+    fallbackStore.checkinRequests = [];
+    const io = req.app.get('io');
+    if (io) {
+      io.to('TEACHERS').emit('teacher:checkin_cleared', { timestamp: new Date().toISOString() });
+    }
+    return res.json({ success: true, message: 'Đã làm sạch danh sách duyệt check-in.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể làm sạch danh sách check-in: ' + err.message });
+  }
+};
+
+exports.clearSupportRequests = async (req, res) => {
+  try {
+    fallbackStore.supportRequests = [];
+    const io = req.app.get('io');
+    if (io) {
+      io.to('TEACHERS').emit('teacher:support_cleared', { timestamp: new Date().toISOString() });
+    }
+    return res.json({ success: true, message: 'Đã làm sạch danh sách yêu cầu hỗ trợ & thu hồi.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể làm sạch yêu cầu hỗ trợ: ' + err.message });
+  }
+};
+
+exports.clearProctoringLogs = async (req, res) => {
+  try {
+    try {
+      await pool.query('DELETE FROM proctoring_logs');
+    } catch (dbErr) {
+      console.warn('Lỗi xóa proctoring_logs trong MySQL:', dbErr.message);
+    }
+    fallbackStore.proctoringLogs = [];
+    const io = req.app.get('io');
+    if (io) {
+      io.to('TEACHERS').emit('teacher:logs_cleared', { timestamp: new Date().toISOString() });
+    }
+    return res.json({ success: true, message: 'Đã làm sạch toàn bộ nhật ký vi phạm AI.' });
+  } catch (err) {
+    return res.status(500).json({ message: 'Không thể làm sạch nhật ký vi phạm: ' + err.message });
   }
 };

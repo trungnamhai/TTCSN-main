@@ -133,66 +133,6 @@ export default function LandingPage({
         onStudentLogin(data);
       }
     } catch (err) {
-      const sampleStudents = {
-        2024603201: {
-          id: 2,
-          full_name: "Bùi Minh Nhật",
-          email: "nhatbm.2024603201@haui.edu.vn",
-        },
-        2024604243: {
-          id: 3,
-          full_name: "Trần Văn Trung",
-          email: "trungtv.2024604243@haui.edu.vn",
-        },
-        2024604304: {
-          id: 4,
-          full_name: "Trần Hoàng Nam",
-          email: "namth.2024604304@haui.edu.vn",
-        },
-        2024603775: {
-          id: 5,
-          full_name: "Trịnh Đình Mạnh",
-          email: "manhtd.2024603775@haui.edu.vn",
-        },
-        2024603200: {
-          id: 6,
-          full_name: "Nhữ Quốc Trường",
-          email: "truongnq.2024603200@haui.edu.vn",
-        },
-      };
-
-      const sCode = studentCode.trim();
-      const sPass = studentPassword;
-      const savedPass =
-        localStorage.getItem(`sample_pwd_${sCode}`) || "123456789";
-
-      if (
-        sampleStudents[sCode] &&
-        (sPass === savedPass || sPass === "123456789")
-      ) {
-        const student = sampleStudents[sCode];
-        if (onStudentLogin) {
-          onStudentLogin({
-            token: `sample-jwt-token-${sCode}`,
-            student: {
-              id: student.id,
-              username: sCode,
-              full_name: student.full_name,
-              email: student.email,
-              role_name: "STUDENT",
-            },
-            session: {
-              session_id: 1,
-              session_code: "EXAM88",
-              title: "Bài thi trắc nghiệm Giữa kỳ",
-              subject_name: "An toàn và Bảo mật hệ thống thông tin",
-              duration_minutes: 45,
-            },
-          });
-        }
-        return;
-      }
-
       setErrorMsg(err.message || "Mã sinh viên hoặc mật khẩu không chính xác.");
     } finally {
       setLoading(false);
@@ -223,31 +163,6 @@ export default function LandingPage({
         onTeacherLogin(data);
       }
     } catch (err) {
-      const trimmedUser = teacherUsername.trim();
-      const uLower = trimmedUser.toLowerCase();
-      if (
-        (uLower === "thsphamtheanh" ||
-          uLower === "gv001" ||
-          uLower === "anhpt") &&
-        teacherPassword === "123456789"
-      ) {
-        if (onTeacherLogin) {
-          onTeacherLogin({
-            token: `sample-jwt-token-${trimmedUser}`,
-            teacher: {
-              id: 1,
-              username: trimmedUser,
-              full_name:
-                uLower === "thsphamtheanh" || uLower === "anhpt"
-                  ? "ThS. Phạm Thế Anh"
-                  : "TS. Nguyễn Văn Giám Thị",
-              email: `${uLower}@examguard.edu.vn`,
-              role_name: "TEACHER",
-            },
-          });
-        }
-        return;
-      }
       setErrorMsg(
         err.message ||
           "Đăng nhập giảng viên không thành công. Vui lòng thử lại.",
@@ -369,8 +284,8 @@ export default function LandingPage({
                   <span>
                     Học sinh:{" "}
                     <strong>
-                      {authData.student?.full_name ||
-                        authData.student?.username}
+                      {(authData.user || authData.student)?.full_name ||
+                        (authData.user || authData.student)?.username}
                     </strong>
                   </span>
                   <button

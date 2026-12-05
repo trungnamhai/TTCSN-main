@@ -6,7 +6,7 @@ ON DUPLICATE KEY UPDATE role_name = VALUES(role_name);
 INSERT INTO users (username, password_hash, role_id, full_name, email)
 SELECT
   'ThsPhamTheAnh',
-  '$2b$12$ouZQgX8oIvl/Y271jo7lxO4nC8m5.HfRHmfn9JPC9yXfZKJJVkpFm',
+  '$2b$10$BRUqTBXGUTAhG9Y7DkEyJ.tDSxwsMCnmVc6bvYDU0HujeJH808Sdq',
   roles.id,
   'ThS. Phạm Thế Anh',
   'thphamtheanh@examguard.edu.vn'

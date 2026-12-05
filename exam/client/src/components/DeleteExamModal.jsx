@@ -1,10 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../services/api';
 import './DeleteExamModal.css';
 
 export default function DeleteExamModal({ isOpen, exam, onClose, token, onExamDeleted }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (isOpen) setErrorMsg('');
+  }, [isOpen, exam]);
 
   if (!isOpen || !exam) return null;
 

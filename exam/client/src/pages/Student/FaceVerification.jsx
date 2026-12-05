@@ -98,7 +98,8 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
       try {
         const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (AudioContext) {
+        const hasAudioTrack = stream.getAudioTracks().length > 0;
+        if (AudioContext && hasAudioTrack) {
           const audioCtx = new AudioContext();
           audioContextRef.current = audioCtx;
           const analyser = audioCtx.createAnalyser();
@@ -122,10 +123,12 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
           checkVolume();
           setMicReady(true);
+        } else {
+          setMicReady(false);
         }
       } catch (audioErr) {
         console.warn('Lỗi audio context:', audioErr);
-        setMicReady(true);
+        setMicReady(stream.getAudioTracks().length > 0);
       }
     } catch (err) {
       setCameraReady(false);
@@ -159,6 +162,15 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
       }
     };
   }, [initMedia]);
+
+  useEffect(() => {
+    if (!capturedPhoto && checkinStage === 'PREPARING' && streamRef.current && videoRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        videoRef.current.srcObject = streamRef.current;
+      }
+      videoRef.current.play().catch(() => {});
+    }
+  }, [capturedPhoto, checkinStage, cameraReady]);
 
   // 2. Chụp ảnh từ Camera thật và phân tích nhận diện khuôn mặt
   const handleSnapPhoto = async () => {
@@ -580,9 +592,11 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
                   <div className="eg-captured-preview-wrap">
                     <img src={capturedPhoto} alt="Ảnh chân dung thí sinh" className="eg-captured-img" />
                     <div className={`eg-captured-badge ${verifyResult?.status === 'VIOLATION' ? 'is-danger' : ''}`}>
-                      {verifyResult?.status === 'VIOLATION'
-                        ? verifyResult.message
-                        : 'Ảnh chụp xác thực hợp lệ'}
+                      {!verifyResult
+                        ? 'Đang phân tích khuôn mặt AI...'
+                        : verifyResult.status === 'VIOLATION'
+                          ? verifyResult.message
+                          : 'Ảnh chụp xác thực hợp lệ'}
                     </div>
                   </div>
                 ) : (
@@ -759,7 +773,7 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
                   type="button"
                   className="eg-primary-btn eg-btn-submit-checkin"
                   onClick={handleSubmitCheckinRequest}
-                  disabled={verifying || !capturedPhoto || verifyResult?.status === 'VIOLATION'}
+                  disabled={verifying || !capturedPhoto || !verifyResult?.verified}
                 >
                   {verifying ? 'Đang gửi yêu cầu check-in...' : 'Gửi yêu cầu Check-in tới Giám thị →'}
                 </button>

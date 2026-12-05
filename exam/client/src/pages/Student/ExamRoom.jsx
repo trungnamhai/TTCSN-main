@@ -219,9 +219,24 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       try {
         const data = await apiRequest('/exam/start', {
           method: 'POST',
-          token: authData.token
+          token: authData.token,
+          body: {
+            sessionId: session.session_id || session.id || authData.session?.id,
+            sessionCode: session.session_code || authData.session?.session_code
+          }
         });
         setAttempt(data.attempt);
+        if (data.attempt?.start_time) {
+          const totalSec = (session.duration_minutes || 60) * 60;
+          const startMs = new Date(data.attempt.start_time).getTime();
+          if (!Number.isNaN(startMs)) {
+            const elapsedSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+            const remaining = Math.max(1, totalSec - elapsedSec);
+            if (remaining <= totalSec) {
+              setRemainingSeconds(remaining);
+            }
+          }
+        }
         if (data.attempt?.reference_face_signature) {
           refSigRef.current = data.attempt.reference_face_signature;
         }
@@ -254,21 +269,30 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     initAttempt();
   }, [authData, session.session_code, session.session_id]);
 
+  const doSubmitRef = useRef(null);
+  const autoSubmittedRef = useRef(false);
+
   // Đồng hồ đếm ngược
   useEffect(() => {
-    if (submitResult || loading) return;
+    if (submitResult || loading || forceTerminatedData) return;
     const timer = setInterval(() => {
       setRemainingSeconds((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          doSubmitExam();
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [submitResult, loading, answers, attempt]);
+  }, [submitResult, loading, forceTerminatedData]);
+
+  useEffect(() => {
+    if (remainingSeconds === 0 && !submitResult && !loading && !forceTerminatedData && !autoSubmittedRef.current) {
+      autoSubmittedRef.current = true;
+      if (doSubmitRef.current) doSubmitRef.current();
+    }
+  }, [remainingSeconds, submitResult, loading, forceTerminatedData]);
 
   // Giám sát gian lận (Anti-cheat)
   const handleViolation = useCallback(
@@ -282,13 +306,23 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       };
       setViolations((prev) => [item, ...prev]);
 
+      let evidenceImageBase64 = null;
+      try {
+        if (videoRef.current && videoRef.current.readyState >= 2) {
+          evidenceImageBase64 = captureLiveThumbnail(videoRef.current, 640, 0.78);
+        }
+      } catch {
+        // ignore capture error
+      }
+
       try {
         await apiRequest('/proctoring/report-violation', {
           method: 'POST',
           token: authData.token,
           body: {
             attemptId: attempt?.id || session.session_id || 1,
-            violationType
+            violationType,
+            imageBase64: evidenceImageBase64
           }
         });
       } catch {
@@ -299,7 +333,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   );
 
   useAntiCheat({
-    enabled: !submitResult && !loading,
+    enabled: !submitResult && !loading && !forceTerminatedData,
     onViolation: handleViolation
   });
 
@@ -333,7 +367,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   }, [authData?.verifiedFace?.faceSignature]);
 
   useEffect(() => {
-    if (submitResult || loading || !cameraActive) return;
+    if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
     let isMounted = true;
     const aiInterval = setInterval(async () => {
@@ -375,7 +409,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
   // 2. Truyền luồng webcam mượt mà (Tối ưu băng thông ~20 FPS) tới màn hình Giám thị qua Socket
   useEffect(() => {
-    if (submitResult || loading || !cameraActive) return;
+    if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
     let animId = null;
     let lastSent = 0;
@@ -413,8 +447,9 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
     return () => {
       if (animId) cancelAnimationFrame(animId);
+      socket.emit('student:camera_stopped');
     };
-  }, [submitResult, loading, cameraActive, student, session]);
+  }, [submitResult, loading, cameraActive, forceTerminatedData, student, session]);
 
   // Tự động lưu đáp án khi chọn phương án
   const handleSelectAnswer = async (questionId, answerId) => {
@@ -464,15 +499,6 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         }
       });
 
-      // Bắn sự kiện socket thời gian thực cho giám thị
-      socket.emit('student:send_support_request', {
-        sessionCode: session.session_code || 'EXAM88',
-        studentCode: student.username || student.studentCode || 'SV2026001',
-        fullName: student.full_name || student.fullName || student.username || 'Thí sinh',
-        category: supportCategory,
-        message: supportMessage.trim()
-      });
-
       setSupportSuccessMsg('Yêu cầu hỗ trợ đã được gửi tới Giám thị phòng thi');
       setSupportMessage('');
       fetchSupportHistory();
@@ -502,6 +528,13 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         submittedAt: res.submittedAt || res.submitTime || fixedSubmitTime
       });
 
+      try {
+        const cacheKey = `examguard_answers_${attempt?.id || session.session_id || 'curr'}`;
+        localStorage.removeItem(cacheKey);
+      } catch {
+        // ignore
+      }
+
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -511,6 +544,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       setSubmitting(false);
     }
   };
+
+  doSubmitRef.current = doSubmitExam;
 
   const formatTime = (sec) => {
     const m = String(Math.floor(sec / 60)).padStart(2, '0');

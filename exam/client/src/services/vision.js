@@ -266,11 +266,12 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           const personBox = yolo.boxes.find((b) => b.class === 'person');
           if (personBox && personBox.box) {
             const [x1, y1, x2, y2] = personBox.box;
+            const invScale = yoloScale > 0 ? 1 / yoloScale : 1;
             primaryBox = {
-              x: Math.max(0, x1),
-              y: Math.max(0, y1),
-              w: Math.max(10, x2 - x1),
-              h: Math.max(10, y2 - y1)
+              x: Math.max(0, Math.round(x1 * invScale)),
+              y: Math.max(0, Math.round(y1 * invScale)),
+              w: Math.max(10, Math.round((x2 - x1) * invScale)),
+              h: Math.max(10, Math.round((y2 - y1) * invScale))
             };
           }
         }
@@ -392,7 +393,7 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
     thumbCanvas.width = scaleW;
     thumbCanvas.height = scaleH;
     const tctx = thumbCanvas.getContext('2d', { willReadFrequently: true });
-    tctx.drawImage(videoElement, 0, 0, scaleW, scaleH);
+    tctx.drawImage(canvas, 0, 0, scaleW, scaleH);
 
     const imgData = tctx.getImageData(0, 0, scaleW, scaleH);
     const data = imgData.data;

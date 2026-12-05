@@ -17,7 +17,7 @@ exports.loginTeacher = async (req, res) => {
     let user = null;
     try {
       const [users] = await pool.query(
-        `SELECT u.id, u.username, u.full_name, u.email, u.password_hash, r.role_name
+        `SELECT u.id, u.username, u.full_name, u.email, u.password_hash, u.is_active, r.role_name
          FROM users u
          JOIN roles r ON u.role_id = r.id
          WHERE (u.username = ? OR LOWER(u.username) = LOWER(?)) AND UPPER(r.role_name) IN ('TEACHER', 'GIANGVIEN', 'ADMIN')
@@ -43,6 +43,12 @@ exports.loginTeacher = async (req, res) => {
         .json({ message: "Tên đăng nhập hoặc mật khẩu không chính xác." });
     }
 
+    if (user.is_active === 0 || user.is_active === false) {
+      return res
+        .status(403)
+        .json({ message: "Tài khoản giảng viên đã bị vô hiệu hóa." });
+    }
+
     let isPasswordMatch = false;
     if (user.password_hash) {
       if (
@@ -65,7 +71,10 @@ exports.loginTeacher = async (req, res) => {
         .json({ message: "Tên đăng nhập hoặc mật khẩu không chính xác." });
     }
 
-    const roleName = (user.role_name || 'TEACHER').toUpperCase();
+    const rawRole = (user.role_name || 'TEACHER').toUpperCase();
+    const roleName = ['TEACHER', 'GIANGVIEN', 'GIẢNG VIÊN', 'ADMIN', 'GV'].includes(rawRole)
+      ? 'TEACHER'
+      : rawRole;
     const token = jwt.sign(
       { id: user.id, username: user.username, role_name: roleName, full_name: user.full_name },
       JWT_SECRET,
@@ -101,32 +110,70 @@ exports.loginExam = async (req, res) => {
     }
 
     // 1. Tìm sinh viên trong bảng users theo mã sinh viên (username)
-    const [users] = await pool.query(
-      `SELECT u.*, r.role_name 
-       FROM users u 
-       LEFT JOIN roles r ON u.role_id = r.id 
-       WHERE u.username = ? LIMIT 1`,
-      [studentCode.trim()],
-    );
+    let user = null;
+    let dbAvailable = true;
+    try {
+      const [users] = await pool.query(
+        `SELECT u.*, r.role_name 
+         FROM users u 
+         LEFT JOIN roles r ON u.role_id = r.id 
+         WHERE u.username = ? LIMIT 1`,
+        [studentCode.trim()],
+      );
+      user = users[0] || null;
+    } catch (dbErr) {
+      dbAvailable = false;
+      console.warn("MySQL không khả dụng trong loginExam, kiểm tra fallbackStore:", dbErr.message);
+    }
 
-    if (users.length === 0) {
+    if (!user) {
+      user = (fallbackStore.users || []).find(
+        (u) => u.username.toUpperCase() === studentCode.trim().toUpperCase()
+      ) || null;
+    }
+
+    if (!user) {
       return res
         .status(401)
         .json({ message: "Mã sinh viên không tồn tại trong hệ thống." });
     }
 
-    const user = users[0];
+    if (user.is_active === 0 || user.is_active === false) {
+      return res
+        .status(403)
+        .json({ message: "Tài khoản của bạn đã bị vô hiệu hóa. Vui lòng liên hệ giảng viên." });
+    }
+
+    const userRoleUpper = (user.role_name || 'STUDENT').toUpperCase();
+    if (['TEACHER', 'GIANGVIEN', 'GIẢNG VIÊN', 'ADMIN', 'GV'].includes(userRoleUpper)) {
+      return res
+        .status(403)
+        .json({ message: "Tài khoản giảng viên vui lòng đăng nhập tại cổng Giảng viên." });
+    }
 
     // 2. Kiểm tra mật khẩu (123456789) hoặc mã ca thi
-    const [sessions] = await pool.query(
-      `SELECT es.*, e.title, e.duration_minutes, e.total_questions, s.subject_name, s.subject_code
-       FROM exam_sessions es
-       JOIN exams e ON es.exam_id = e.id
-       JOIN subjects s ON e.subject_id = s.id
-       WHERE es.session_code = ? AND es.is_active = TRUE
-       LIMIT 1`,
-      [sessionCode.trim()],
-    );
+    let sessions = [];
+    if (dbAvailable) {
+      try {
+        const [sRows] = await pool.query(
+          `SELECT es.*, e.title, e.duration_minutes, e.total_questions, s.subject_name, s.subject_code
+           FROM exam_sessions es
+           JOIN exams e ON es.exam_id = e.id
+           JOIN subjects s ON e.subject_id = s.id
+           WHERE es.session_code = ? AND es.is_active = TRUE
+           LIMIT 1`,
+          [sessionCode.trim()],
+        );
+        sessions = sRows || [];
+      } catch (dbErr) {
+        console.warn("Lỗi truy vấn ca thi:", dbErr.message);
+      }
+    } else {
+      const fbSession = (fallbackStore.sessions || []).find(
+        (s) => s.session_code.toUpperCase() === sessionCode.trim().toUpperCase() && s.status === 'OPEN'
+      );
+      if (fbSession) sessions = [fbSession];
+    }
 
     let isPasswordMatch = false;
     if (user.password_hash) {
@@ -150,62 +197,88 @@ exports.loginExam = async (req, res) => {
         .json({ message: "Mật khẩu hoặc mã ca thi không chính xác." });
     }
 
-    const currentSession = sessions[0] || {
-      id: 1,
-      session_code: "123456789",
-      title: "Thiết kế Web",
-    };
-
-    // 3. Lấy danh sách các kỳ thi sắp tới từ CSDL
-    const [upcomingRows] = await pool.query(
-      `SELECT 
-         es.id AS session_id,
-         es.session_code,
-         e.title,
-         s.subject_name,
-         s.subject_code,
-         DATE_FORMAT(es.start_time, '%d/%m/%Y') AS exam_date,
-         CONCAT(DATE_FORMAT(es.start_time, '%H:%i'), ' - ', DATE_FORMAT(es.end_time, '%H:%i')) AS time_range,
-         e.duration_minutes,
-         es.is_active
-       FROM exam_sessions es
-       JOIN exams e ON es.exam_id = e.id
-       JOIN subjects s ON e.subject_id = s.id
-       WHERE es.is_active = TRUE
-       ORDER BY es.start_time ASC`,
-    );
+    // 3. Lấy danh sách các kỳ thi sắp tới từ CSDL (có dự phòng fallbackStore)
+    let upcomingRows = [];
+    if (dbAvailable) {
+      try {
+        const [rows] = await pool.query(
+          `SELECT 
+             es.id AS session_id,
+             es.session_code,
+             e.title,
+             s.subject_name,
+             s.subject_code,
+             DATE_FORMAT(es.start_time, '%d/%m/%Y') AS exam_date,
+             CONCAT(DATE_FORMAT(es.start_time, '%H:%i'), ' - ', DATE_FORMAT(es.end_time, '%H:%i')) AS time_range,
+             e.duration_minutes,
+             es.is_active
+           FROM exam_sessions es
+           JOIN exams e ON es.exam_id = e.id
+           JOIN subjects s ON e.subject_id = s.id
+           WHERE es.is_active = TRUE
+           ORDER BY es.start_time ASC`,
+        );
+        upcomingRows = rows || [];
+      } catch (dbErr) {
+        console.warn("Lỗi truy vấn kỳ thi sắp tới:", dbErr.message);
+        upcomingRows = (fallbackStore.sessions || []).filter((s) => s.status === 'OPEN');
+      }
+    } else {
+      upcomingRows = (fallbackStore.sessions || []).filter((s) => s.status === 'OPEN');
+    }
 
     const upcomingExams = upcomingRows.map((row, idx) => ({
       ...row,
+      session_id: row.session_id || row.id,
       icon_type: idx === 0 ? "code" : idx === 1 ? "math" : "lang",
     }));
 
+    const currentSession = sessions[0] || upcomingExams[0] || null;
+
     // 4. Lấy kết quả học tập gần đây của đúng sinh viên đang đăng nhập
-    const [attemptRows] = await pool.query(
-      `SELECT 
-         ea.id AS attempt_id,
-         e.title AS exam_title,
-         s.subject_name,
-         DATE_FORMAT(ea.submit_time, '%d/%m/%Y %H:%i') AS submit_time,
-         ea.total_score,
-         ea.status
-       FROM exam_attempts ea
-       JOIN exam_sessions es ON ea.session_id = es.id
-       JOIN exams e ON es.exam_id = e.id
-       JOIN subjects s ON e.subject_id = s.id
-       WHERE ea.user_id = ? AND ea.status = 'SUBMITTED'
-       ORDER BY ea.submit_time DESC`,
-      [user.id],
-    );
+    let attemptRows = [];
+    if (dbAvailable) {
+      try {
+        const [rows] = await pool.query(
+          `SELECT 
+             ea.id AS attempt_id,
+             e.title AS exam_title,
+             s.subject_name,
+             DATE_FORMAT(ea.submit_time, '%d/%m/%Y %H:%i') AS submit_time,
+             ea.total_score,
+             ea.status
+           FROM exam_attempts ea
+           JOIN exam_sessions es ON ea.session_id = es.id
+           JOIN exams e ON es.exam_id = e.id
+           JOIN subjects s ON e.subject_id = s.id
+           WHERE ea.user_id = ? AND ea.status = 'SUBMITTED'
+           ORDER BY ea.submit_time DESC`,
+          [user.id],
+        );
+        attemptRows = rows || [];
+      } catch (dbErr) {
+        console.warn("Lỗi truy vấn lịch sử thi:", dbErr.message);
+      }
+    } else {
+      attemptRows = (fallbackStore.attempts || []).filter(
+        (a) => a.user_id === user.id && a.status === 'SUBMITTED'
+      );
+    }
 
     const recentAttempts = attemptRows.map((r) => ({
       ...r,
       status_label: r.status === "SUBMITTED" ? "Đã chấm" : "Đang chấm",
     }));
 
-    const roleName = (user.role_name || 'TEACHER').toUpperCase();
+    const roleName = 'STUDENT';
     const token = jwt.sign(
-      { id: user.id, username: user.username, role_name: roleName, full_name: user.full_name },
+      {
+        id: user.id,
+        username: user.username,
+        role_name: roleName,
+        full_name: user.full_name,
+        session_id: currentSession?.session_id || currentSession?.id || null
+      },
       JWT_SECRET,
       { expiresIn: "8h" },
     );
@@ -425,6 +498,11 @@ exports.register = async (req, res) => {
         newUserId = insertRes.insertId;
       }
     } catch (insertErr) {
+      if (insertErr.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({
+          message: `Tài khoản hoặc email đã tồn tại trong hệ thống.`,
+        });
+      }
       console.warn("Lưu MySQL thất bại, lưu vào bộ nhớ dự phòng:", insertErr.message);
     }
 

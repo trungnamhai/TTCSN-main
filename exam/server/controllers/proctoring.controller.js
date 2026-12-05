@@ -9,7 +9,8 @@ async function callFastAPIVerify(payload) {
     const response = await fetch(`${AI_SERVICE_URL}/verify-face`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000)
     });
     if (!response.ok) throw new Error('FastAPI returned non-200');
     return await response.json();
@@ -109,7 +110,8 @@ async function saveViolationInternal({
   if (imageBase64 && imageBase64.includes('base64,')) {
     try {
       const base64Data = imageBase64.split('base64,')[1];
-      const fileName = `evidence_${studentCode}_${Date.now()}.jpg`;
+      const safeStudentCode = String(studentCode || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fileName = `evidence_${safeStudentCode}_${Date.now()}.jpg`;
       const uploadDir = path.join(__dirname, '..', 'uploads');
       if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
       fs.writeFileSync(path.join(uploadDir, fileName), Buffer.from(base64Data, 'base64'));
@@ -144,7 +146,7 @@ async function saveViolationInternal({
   }
 
   if (io) {
-    io.emit('proctoring:violation_alert', logEntry);
+    io.to('TEACHERS').emit('proctoring:violation_alert', logEntry);
   }
 
   return logEntry;

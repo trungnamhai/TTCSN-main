@@ -3,7 +3,7 @@ import os
 import json
 import base64
 import time
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import numpy as np
 import cv2
 
@@ -211,7 +211,7 @@ class AIRequestHandler(BaseHTTPRequestHandler):
 
 def run_server(port=5001):
     server_address = ('', port)
-    httpd = HTTPServer(server_address, AIRequestHandler)
+    httpd = ThreadingHTTPServer(server_address, AIRequestHandler)
     print(f"[2/2] ✓ Dịch vụ AI YOLOv8 đã sẵn sàng tại http://localhost:{port}")
     print("----------------------------------------------------------")
     try:

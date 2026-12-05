@@ -43,57 +43,7 @@ export default function ExamLogin({ onLoginSuccess, onSwitchToTeacher }) {
       });
       onLoginSuccess(data);
     } catch (err) {
-      const sampleStudents = {
-        2024603201: {
-          id: 2,
-          full_name: "Bùi Minh Nhật",
-          email: "nhatbm.2024603201@haui.edu.vn",
-        },
-        2024604243: {
-          id: 3,
-          full_name: "Trần Văn Trung",
-          email: "trungtv.2024604243@haui.edu.vn",
-        },
-        2024604304: {
-          id: 4,
-          full_name: "Trần Hoàng Nam",
-          email: "namth.2024604304@haui.edu.vn",
-        },
-        2024603775: {
-          id: 5,
-          full_name: "Trịnh Đình Mạnh",
-          email: "manhtd.2024603775@haui.edu.vn",
-        },
-        2024603200: {
-          id: 6,
-          full_name: "Nhữ Quốc Trường",
-          email: "truongnq.2024603200@haui.edu.vn",
-        },
-      };
-
-      const extraStudents = JSON.parse(localStorage.getItem('sample_extra_students') || '{}');
-      const allSampleStudents = { ...sampleStudents, ...extraStudents };
-
-      const savedPass = localStorage.getItem(`sample_pwd_${trimmedCode}`) || "123456789";
-      if (allSampleStudents[trimmedCode] && (trimmedPass === savedPass || trimmedPass === "123456789")) {
-        const student = allSampleStudents[trimmedCode];
-        onLoginSuccess({
-          token: `sample-jwt-token-${trimmedCode}`,
-          user: {
-            id: student.id,
-            username: trimmedCode,
-            studentCode: trimmedCode,
-            full_name: student.full_name,
-            email: student.email,
-            role_id: 1,
-          },
-          session: {
-            id: 1,
-            session_code: "123456789",
-            title: "Lập trình Web",
-          },
-        });
-      } else if (
+      if (
         err instanceof TypeError ||
         err.message === "Failed to fetch"
       ) {

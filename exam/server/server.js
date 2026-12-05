@@ -42,7 +42,8 @@ app.post('/api/ai/analyze-frame', async (req, res) => {
     const aiResponse = await fetch('http://localhost:5001/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image })
+      body: JSON.stringify({ image }),
+      signal: AbortSignal.timeout(8000)
     });
     if (!aiResponse.ok) {
       throw new Error(`AI Service HTTP ${aiResponse.status}`);

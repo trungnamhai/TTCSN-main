@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../services/api';
 import './CloseOrCancelSessionModal.css';
 
@@ -12,6 +12,10 @@ export default function CloseOrCancelSessionModal({
 }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (isOpen) setErrorMsg('');
+  }, [isOpen, session]);
 
   if (!isOpen || !session) return null;
 

@@ -55,6 +55,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   const [exams, setExams] = useState([]);
   const [loadingExams, setLoadingExams] = useState(false);
   const [examSearch, setExamSearch] = useState('');
+  const [selectedExamSubjectId, setSelectedExamSubjectId] = useState('');
   const [examStatusFilter, setExamStatusFilter] = useState('ALL');
   const [showExamModal, setShowExamModal] = useState(false);
   const [editingExam, setEditingExam] = useState(null);
@@ -64,7 +65,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   const [questions, setQuestions] = useState([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [questionSearch, setQuestionSearch] = useState('');
-  const [questionDifficultyFilter, setQuestionDifficultyFilter] = useState('ALL');
+  const [selectedQuestionSubjectId, setSelectedQuestionSubjectId] = useState('');
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(null);
   const [deletingQuestion, setDeletingQuestion] = useState(null);
@@ -87,7 +88,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
   // Live Camera Proctoring state
   const [liveFeeds, setLiveFeeds] = useState({});
-  const [selectedLiveCam, setSelectedLiveCam] = useState(null);
+  const [selectedLiveCamRaw, setSelectedLiveCam] = useState(null);
+  const selectedLiveCam = selectedLiveCamRaw
+    ? (liveFeeds[selectedLiveCamRaw.studentCode] || selectedLiveCamRaw)
+    : null;
+  const [expandedViolationStudent, setExpandedViolationStudent] = useState(null);
+  const [viewingViolationEvidence, setViewingViolationEvidence] = useState(null);
 
   // Modals state for Students & Password
   const [showChangePassword, setShowChangePassword] = useState(false);
@@ -299,31 +305,11 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     }
   };
 
-  // Duyệt cho phép tiếp tục thi lại khi thí sinh gặp sự cố mạng
-  const handleAllowResume = async (studentCode, sessionCode, studentName) => {
-    if (!window.confirm(`Xác nhận duyệt cho phép thí sinh ${studentName || studentCode} (${studentCode}) tiếp tục làm bài thi sau sự cố mạng?\n\nToàn bộ đáp án đã tự động lưu trước đó của thí sinh sẽ được giữ nguyên.`)) {
-      return;
-    }
-
-    try {
-      const res = await apiRequest(`/teacher/students/${studentCode}/allow-resume`, {
-        method: 'POST',
-        token,
-        body: { sessionCode, note: 'Giám thị đã duyệt quyền tiếp tục thi sau sự cố mạng.' }
-      });
-      setStatusMsg(res.message || `Đã duyệt cho phép thí sinh ${studentCode} tiếp tục thi lại!`);
-      // Cập nhật trạng thái thí sinh trong bảng
-      setDashboard((prev) => ({
-        ...prev,
-        students: prev.students.map((s) =>
-          s.student_code === studentCode ? { ...s, exam_status: 'IN_PROGRESS' } : s
-        )
-      }));
-      fetchSupportRequests();
-    } catch (err) {
-      setErrorMsg(err.message || 'Lỗi khi duyệt cho phép thi lại');
-    }
-  };
+  // Kiểm tra có ca thi nào đang mở / đang diễn ra hay không
+  const hasActiveSession = useMemo(
+    () => (sessions || []).some((s) => s.status === 'OPEN'),
+    [sessions]
+  );
 
   // Cưỡng chế thu bài khi thí sinh vi phạm nặng
   const handleExecuteForceSubmit = async () => {
@@ -366,17 +352,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         )
       }));
 
-      // Cập nhật thẻ Live Feed
+      // Xóa ngay cửa sổ camera của thí sinh vừa bị thu bài
       setLiveFeeds((prev) => {
         if (!prev[forceSubmittingStudent.studentCode]) return prev;
-        return {
-          ...prev,
-          [forceSubmittingStudent.studentCode]: {
-            ...prev[forceSubmittingStudent.studentCode],
-            faceStatus: 'VIOLATION',
-            message: 'Đã cưỡng chế thu bài'
-          }
-        };
+        const next = { ...prev };
+        delete next[forceSubmittingStudent.studentCode];
+        return next;
       });
 
       setForceSubmittingStudent(null);
@@ -386,6 +367,46 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     } finally {
       setSubmittingForce(false);
     }
+  };
+
+  // Các hàm Làm sạch cửa sổ (Check-in, Hỗ trợ/Thu hồi, Nhật ký vi phạm, Camera)
+  const handleClearCheckinRequests = async () => {
+    setErrorMsg('');
+    try {
+      const res = await apiRequest('/teacher/checkin-requests/clear', { method: 'DELETE', token });
+      setCheckinRequests([]);
+      setStatusMsg(res.message || 'Đã làm sạch danh sách duyệt check-in.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Không thể làm sạch danh sách check-in.');
+    }
+  };
+
+  const handleClearSupportRequests = async () => {
+    setErrorMsg('');
+    try {
+      const res = await apiRequest('/teacher/support-requests/clear', { method: 'DELETE', token });
+      setSupportRequests([]);
+      setStatusMsg(res.message || 'Đã làm sạch danh sách yêu cầu hỗ trợ.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Không thể làm sạch yêu cầu hỗ trợ.');
+    }
+  };
+
+  const handleClearProctoringLogs = async () => {
+    setErrorMsg('');
+    try {
+      const res = await apiRequest('/teacher/logs/clear', { method: 'DELETE', token });
+      setDashboard((prev) => ({ ...prev, logs: [] }));
+      setStatusMsg(res.message || 'Đã làm sạch toàn bộ nhật ký vi phạm AI.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Không thể làm sạch nhật ký vi phạm.');
+    }
+  };
+
+  const handleClearLiveCameras = () => {
+    setLiveFeeds({});
+    setSelectedLiveCam(null);
+    setStatusMsg('Đã làm mới khu vực camera giám sát (chỉ hiển thị thí sinh đang trực tuyến).');
   };
 
   useEffect(() => {
@@ -403,18 +424,19 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         logs: [newLog, ...prev.logs]
       }));
       if (newLog.student_code) {
-        setLiveFeeds((prev) => ({
-          ...prev,
-          [newLog.student_code]: {
-            ...(prev[newLog.student_code] || {}),
-            studentCode: newLog.student_code,
-            fullName: newLog.full_name,
-            violationType: newLog.violation_type,
-            faceStatus: 'VIOLATION',
-            message: `Vi phạm mới: ${newLog.violation_type}`,
-            lastSeen: Date.now()
-          }
-        }));
+        setLiveFeeds((prev) => {
+          if (!prev[newLog.student_code]) return prev;
+          return {
+            ...prev,
+            [newLog.student_code]: {
+              ...prev[newLog.student_code],
+              violationType: newLog.violation_type,
+              faceStatus: 'VIOLATION',
+              message: `Vi phạm mới: ${newLog.violation_type}`,
+              lastSeen: Date.now()
+            }
+          };
+        });
       }
     });
 
@@ -429,7 +451,19 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       }));
     };
 
+    const handleCameraStopped = ({ studentCode } = {}) => {
+      if (!studentCode) return;
+      setLiveFeeds((prev) => {
+        if (!prev[studentCode]) return prev;
+        const next = { ...prev };
+        delete next[studentCode];
+        return next;
+      });
+      setSelectedLiveCam((prev) => (prev?.studentCode === studentCode ? null : prev));
+    };
+
     socket.on('proctoring:live_heartbeat', handleHeartbeat);
+    socket.on('proctoring:camera_stopped', handleCameraStopped);
 
     const handleNewCheckin = (newReq) => {
       setCheckinRequests((prev) => {
@@ -460,16 +494,54 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
             : student
         )
       }));
+      if (!isOnline && username) {
+        setLiveFeeds((prev) => {
+          if (!prev[username]) return prev;
+          const next = { ...prev };
+          delete next[username];
+          return next;
+        });
+        setSelectedLiveCam((prev) => (prev?.studentCode === username ? null : prev));
+      }
     };
 
+    const handleCheckinCleared = () => setCheckinRequests([]);
+    const handleSupportCleared = () => setSupportRequests([]);
+    const handleLogsCleared = () => setDashboard((prev) => ({ ...prev, logs: [] }));
+
     socket.on('teacher:student_presence', handleStudentPresence);
+    socket.on('teacher:checkin_cleared', handleCheckinCleared);
+    socket.on('teacher:support_cleared', handleSupportCleared);
+    socket.on('teacher:logs_cleared', handleLogsCleared);
+
+    // Tự động gỡ bỏ cửa sổ camera nếu mất tín hiệu quá 6 giây (thí sinh đã offline/thoát phòng thi)
+    const staleSweepInterval = setInterval(() => {
+      const now = Date.now();
+      setLiveFeeds((prev) => {
+        let changed = false;
+        const next = {};
+        for (const [code, feed] of Object.entries(prev)) {
+          if (now - (feed.lastSeen || 0) <= 6000) {
+            next[code] = feed;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, 2000);
 
     return () => {
+      clearInterval(staleSweepInterval);
       socket.off('proctoring:violation_alert');
       socket.off('proctoring:live_heartbeat', handleHeartbeat);
+      socket.off('proctoring:camera_stopped', handleCameraStopped);
       socket.off('teacher:new_checkin_request', handleNewCheckin);
       socket.off('teacher:new_support_request', handleNewSupport);
       socket.off('teacher:student_presence', handleStudentPresence);
+      socket.off('teacher:checkin_cleared', handleCheckinCleared);
+      socket.off('teacher:support_cleared', handleSupportCleared);
+      socket.off('teacher:logs_cleared', handleLogsCleared);
     };
   }, [token]);
 
@@ -489,7 +561,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     setDashboard((prev) => ({
       ...prev,
       students: prev.students.map((s) =>
-        s.id === updatedStudent.id || s.student_code === updatedStudent.student_code
+        String(s.id) === String(updatedStudent.id) || (updatedStudent.student_code && s.student_code === updatedStudent.student_code)
           ? { ...s, ...updatedStudent }
           : s
       )
@@ -508,14 +580,16 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   // Session CRUD callbacks
   const handleSessionSaved = (savedSes) => {
     setSessions((prev) => {
-      const exists = prev.some((s) => (s.id || s.session_id) === (savedSes.id || savedSes.session_id));
+      const targetId = String(savedSes.id || savedSes.session_id);
+      const exists = prev.some((s) => String(s.id || s.session_id) === targetId);
       if (exists) {
         return prev.map((s) =>
-          (s.id || s.session_id) === (savedSes.id || savedSes.session_id) ? { ...s, ...savedSes } : s
+          String(s.id || s.session_id) === targetId ? { ...s, ...savedSes } : s
         );
       }
       return [savedSes, ...prev];
     });
+    fetchAssignedSessions();
     setStatusMsg(`Đã lưu phòng thi "${savedSes.title}" [${savedSes.session_code}] thành công!`);
     setShowSessionModal(false);
     setEditingSession(null);
@@ -552,19 +626,20 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   // Subject CRUD callbacks
   const handleSubjectSaved = (savedSubj) => {
     setSubjects((prev) => {
-      const exists = prev.some((s) => s.id === savedSubj.id);
+      const exists = prev.some((s) => String(s.id) === String(savedSubj.id));
       if (exists) {
-        return prev.map((s) => (s.id === savedSubj.id ? savedSubj : s));
+        return prev.map((s) => (String(s.id) === String(savedSubj.id) ? { ...s, ...savedSubj } : s));
       }
       return [savedSubj, ...prev];
     });
+    fetchSubjectsList();
     setStatusMsg(`Đã lưu môn học "${savedSubj.subject_name}" (${savedSubj.subject_code}) thành công!`);
     setShowSubjectModal(false);
     setEditingSubject(null);
   };
 
   const handleSubjectDeleted = (deletedId) => {
-    setSubjects((prev) => prev.filter((s) => s.id !== deletedId));
+    setSubjects((prev) => prev.filter((s) => String(s.id) !== String(deletedId)));
     setDeletingSubject(null);
     setStatusMsg('Đã xóa môn học / chủ đề thành công khỏi danh mục!');
   };
@@ -572,12 +647,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   // Exam CRUD callbacks
   const handleExamSaved = (savedExam) => {
     setExams((prev) => {
-      const exists = prev.some((e) => e.id === savedExam.id);
+      const exists = prev.some((e) => String(e.id) === String(savedExam.id));
       if (exists) {
-        return prev.map((e) => (e.id === savedExam.id ? savedExam : e));
+        return prev.map((e) => (String(e.id) === String(savedExam.id) ? { ...e, ...savedExam } : e));
       }
       return [savedExam, ...prev];
     });
+    fetchExamsList();
     setStatusMsg(`Đã lưu bộ đề thi "${savedExam.title}" (${savedExam.exam_code}) thành công!`);
     setShowExamModal(false);
     setEditingExam(null);
@@ -656,7 +732,11 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     }
 
     if (sessionStatusFilter !== 'ALL') {
-      list = list.filter((s) => s.status === sessionStatusFilter);
+      list = list.filter((s) =>
+        sessionStatusFilter === 'COMPLETED'
+          ? (s.status === 'COMPLETED' || s.status === 'CLOSED')
+          : s.status === sessionStatusFilter
+      );
     }
 
     return list;
@@ -678,17 +758,24 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     return list;
   }, [subjects, subjectSearch]);
 
-  // Filtered Exams
+  // Môn học đang chọn trong tab Bộ đề thi
+  const selectedExamSubject = useMemo(
+    () => (subjects || []).find((s) => String(s.id) === String(selectedExamSubjectId)) || null,
+    [subjects, selectedExamSubjectId]
+  );
+
+  // Filtered Exams (chỉ hiển thị bộ đề của môn học đang được chọn)
   const filteredExams = useMemo(() => {
-    let list = exams || [];
+    if (!selectedExamSubjectId) return [];
+    let list = (exams || []).filter(
+      (ex) => String(ex.subject_id || '') === String(selectedExamSubjectId)
+    );
 
     if (examSearch.trim()) {
       const q = examSearch.trim().toLowerCase();
       list = list.filter((ex) =>
         (ex.exam_code && ex.exam_code.toLowerCase().includes(q)) ||
-        (ex.title && ex.title.toLowerCase().includes(q)) ||
-        (ex.subject_name && ex.subject_name.toLowerCase().includes(q)) ||
-        (ex.subject_code && ex.subject_code.toLowerCase().includes(q))
+        (ex.title && ex.title.toLowerCase().includes(q))
       );
     }
 
@@ -697,11 +784,20 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     }
 
     return list;
-  }, [exams, examSearch, examStatusFilter]);
+  }, [exams, examSearch, examStatusFilter, selectedExamSubjectId]);
 
-  // Filtered Questions
+  // Môn học đang chọn trong Ngân hàng câu hỏi
+  const selectedQuestionSubject = useMemo(
+    () => (subjects || []).find((s) => String(s.id) === String(selectedQuestionSubjectId)) || null,
+    [subjects, selectedQuestionSubjectId]
+  );
+
+  // Filtered Questions (chỉ lọc câu hỏi của môn học đang được chọn)
   const filteredQuestions = useMemo(() => {
-    let list = questions || [];
+    if (!selectedQuestionSubjectId) return [];
+    let list = (questions || []).filter(
+      (item) => String(item.subject_id || '') === String(selectedQuestionSubjectId)
+    );
 
     if (questionSearch.trim()) {
       const q = questionSearch.trim().toLowerCase();
@@ -711,17 +807,92 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       );
     }
 
-    if (questionDifficultyFilter !== 'ALL') {
-      list = list.filter((item) => item.difficulty_level === questionDifficultyFilter);
-    }
-
     return list;
-  }, [questions, questionSearch, questionDifficultyFilter]);
+  }, [questions, questionSearch, selectedQuestionSubjectId]);
 
   // Summary counts
   const inProgressCount = dashboard.attempts.filter((a) => a.status === 'IN_PROGRESS').length;
   const submittedCount = dashboard.attempts.filter((a) => a.status === 'SUBMITTED').length;
   const onlineCount = dashboard.students.filter((s) => s.is_online).length;
+
+  const getViolationLabel = (type) => {
+    const map = {
+      FACE_MISMATCH: 'Khuôn mặt khác (Nghi thi hộ)',
+      MULTIPLE_FACES: 'Nhiều người trong khung hình',
+      PHONE_DETECTED: 'Dùng điện thoại (YOLOv8)',
+      MATERIAL_DETECTED: 'Tài liệu nghi vấn (YOLOv8)',
+      NO_FACE: 'Không có mặt thí sinh',
+      TAB_SWITCH: 'Chuyển tab',
+      WINDOW_BLUR: 'Mất tiêu điểm cửa sổ',
+      FULLSCREEN_EXIT: 'Thoát toàn màn hình',
+      COPY_PASTE: 'Cố tình sao chép / dán',
+      FORCE_TERMINATED: 'Bị cưỡng chế thu bài'
+    };
+    return map[type] || `[${type || 'VIOLATION'}]`;
+  };
+
+  // Nhóm nhật ký vi phạm theo thí sinh (sắp xếp nhiều vi phạm lên đầu)
+  const violationStudentSummary = useMemo(() => {
+    const map = new Map();
+
+    (dashboard.students || []).forEach((st) => {
+      const code = st.student_code;
+      if (!code) return;
+      const isLive = Boolean(liveFeeds[code]);
+      const isExamining = isLive || st.exam_status === 'IN_PROGRESS';
+      const isSubmitted = !isLive && st.exam_status === 'SUBMITTED';
+      map.set(code, {
+        student_code: code,
+        full_name: st.full_name || code,
+        exam_state: isExamining ? 'EXAMINING' : isSubmitted ? 'SUBMITTED' : 'NOT_ENTERED',
+        exam_state_label: isExamining ? 'Đang thi' : isSubmitted ? 'Đã nộp bài' : 'Chưa vào thi',
+        violations: []
+      });
+    });
+
+    Object.values(liveFeeds || {}).forEach((feed) => {
+      const code = feed.studentCode;
+      if (!code) return;
+      if (!map.has(code)) {
+        map.set(code, {
+          student_code: code,
+          full_name: feed.fullName || code,
+          exam_state: 'EXAMINING',
+          exam_state_label: 'Đang thi',
+          violations: []
+        });
+      } else {
+        const cur = map.get(code);
+        cur.exam_state = 'EXAMINING';
+        cur.exam_state_label = 'Đang thi';
+      }
+    });
+
+    (dashboard.logs || []).forEach((log) => {
+      const code = log.student_code || 'UNKNOWN';
+      if (!map.has(code)) {
+        map.set(code, {
+          student_code: code,
+          full_name: log.full_name || code,
+          exam_state: 'NOT_ENTERED',
+          exam_state_label: 'Chưa vào thi',
+          violations: []
+        });
+      }
+      map.get(code).violations.push(log);
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.violations.length !== a.violations.length) {
+        return b.violations.length - a.violations.length;
+      }
+      const stateRank = { EXAMINING: 0, SUBMITTED: 1, NOT_ENTERED: 2 };
+      if (stateRank[a.exam_state] !== stateRank[b.exam_state]) {
+        return stateRank[a.exam_state] - stateRank[b.exam_state];
+      }
+      return (a.full_name || '').localeCompare(b.full_name || '', 'vi');
+    });
+  }, [dashboard.students, dashboard.logs, liveFeeds]);
 
   // Check-in counts & filter
   const pendingCheckinCount = checkinRequests.filter((r) => r.status === 'PENDING').length;
@@ -956,6 +1127,8 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 fetchSubjectsList();
                 fetchExamsList();
                 fetchQuestionsList();
+                fetchCheckinRequests();
+                fetchSupportRequests();
               }}
               className="eg-dashboard-refresh"
               disabled={loading}
@@ -1096,37 +1269,39 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               KHU VỰC GIÁM SÁT CAMERA THẬT THỜI GIAN THỰC (LIVE PROCTORING FEEDS)
               ========================================================================= */}
           <section className="eg-panel eg-live-proctor-section">
-            <div className="eg-live-proctor-header">
-              <div className="eg-live-proctor-title-wrap">
-                <span className="eg-live-pulse-dot" />
-                <h2 className="eg-dashboard-section-title" style={{ margin: 0 }}>
-                  Giám sát Camera Thật Thí sinh (Thời gian thực)
-                </h2>
-                <span className="eg-mini-badge is-easy" style={{ marginLeft: '10px' }}>
-                  {Object.keys(liveFeeds).length > 0 ? `${Object.keys(liveFeeds).length} Camera đang kết nối` : 'Đang đợi camera thí sinh'}
-                </span>
+            <div className="eg-panel-head-row" style={{ marginBottom: 0 }}>
+              <div className="eg-live-proctor-header">
+                <div className="eg-live-proctor-title-wrap">
+                  <span className="eg-live-pulse-dot" />
+                  <h2 className="eg-dashboard-section-title" style={{ margin: 0 }}>
+                    Giám sát Camera Thí sinh (Thời gian thực)
+                  </h2>
+                  <span className="eg-mini-badge is-easy" style={{ marginLeft: '6px' }}>
+                    {Object.keys(liveFeeds).length > 0 ? `${Object.keys(liveFeeds).length} Camera trực tuyến` : '0 Camera trực tuyến'}
+                  </span>
+                </div>
+                <p className="eg-dashboard-roster-description" style={{ margin: '3px 0 0 0' }}>
+                  Chỉ hiển thị khung hình camera của thí sinh đang trực tuyến trong phòng thi. Khi thí sinh offline hoặc đã nộp bài, cửa sổ camera sẽ tự động đóng ngay lập tức.
+                </p>
               </div>
-              <p className="eg-dashboard-roster-description" style={{ margin: '4px 0 0 0' }}>
-                Hệ thống truyền luồng webcam trực tiếp từ phòng thi. AI tự động phát hiện và cảnh báo tức thì: Khuôn mặt không phù hợp (thi hộ), Nhiều người trong khung hình, Rời camera hoặc Chuyển tab.
-              </p>
+              <button
+                type="button"
+                className="eg-btn-clear-panel"
+                onClick={handleClearLiveCameras}
+                disabled={Object.keys(liveFeeds).length === 0}
+                title="Làm sạch các khung hình camera hiện tại"
+              >
+                ↻ Làm sạch camera
+              </button>
             </div>
 
+            {Object.values(liveFeeds).length === 0 ? (
+              <p className="eg-dashboard-empty" style={{ padding: '12px 0 4px' }}>
+                Hiện chưa có thí sinh nào đang mở camera trực tuyến trong phòng thi.
+              </p>
+            ) : (
             <div className="eg-live-cam-grid">
-              {(Object.values(liveFeeds).length > 0
-                ? Object.values(liveFeeds)
-                : (dashboard.students || []).slice(0, 4).map((st) => {
-                    const req = (checkinRequests || []).find((r) => r.student_code === st.student_code);
-                    return {
-                      studentCode: st.student_code,
-                      fullName: st.full_name,
-                      sessionCode: st.session_code || dashboard.session?.session_code || 'EXAM88',
-                      liveFrame: req?.snapshot_base64 || req?.snapshot_url || null,
-                      faceStatus: 'OK',
-                      violationType: null,
-                      message: 'Sẵn sàng giám sát camera'
-                    };
-                  })
-              ).map((feed) => {
+              {Object.values(liveFeeds).map((feed) => {
                 const isViolation = feed.faceStatus === 'VIOLATION' || Boolean(feed.violationType);
                 const hasMismatch = feed.violationType === 'FACE_MISMATCH';
                 const hasMulti = feed.violationType === 'MULTIPLE_FACES';
@@ -1184,32 +1359,23 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                         <span className="eg-cam-user-code">{feed.studentCode}</span>
                       </div>
                       <div className="eg-cam-card-actions">
-                        <button
-                          type="button"
-                          className="eg-btn-cam-action eg-btn-cam-resume"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleAllowResume(feed.studentCode, feed.sessionCode, feed.fullName);
-                          }}
-                          title="Duyệt cho phép tiếp tục thi lại khi gặp sự cố mạng"
-                        >
-                          Duyệt thi lại
-                        </button>
-                        <button
-                          type="button"
-                          className="eg-btn-cam-action eg-btn-cam-force"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setForceSubmittingStudent({
-                              studentCode: feed.studentCode,
-                              fullName: feed.fullName,
-                              sessionCode: feed.sessionCode
-                            });
-                          }}
-                          title="Cưỡng chế nộp bài hoặc đình chỉ thi khi vi phạm nặng"
-                        >
-                          Thu bài
-                        </button>
+                        {hasActiveSession && (
+                          <button
+                            type="button"
+                            className="eg-btn-cam-action eg-btn-cam-force"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setForceSubmittingStudent({
+                                studentCode: feed.studentCode,
+                                fullName: feed.fullName,
+                                sessionCode: feed.sessionCode
+                              });
+                            }}
+                            title="Cưỡng chế nộp bài hoặc đình chỉ thi khi vi phạm nặng"
+                          >
+                            Thu bài
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="eg-btn-cam-zoom"
@@ -1224,6 +1390,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 );
               })}
             </div>
+            )}
           </section>
 
           {/* Roster Panel */}
@@ -1358,28 +1525,6 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                             <div className="eg-student-actions">
                               <button
                                 type="button"
-                                className="eg-student-btn-resume"
-                                onClick={() => handleAllowResume(student.student_code, student.session_code, student.full_name)}
-                                title="Duyệt cho phép tiếp tục thi lại khi thí sinh gặp sự cố mạng"
-                              >
-                                Duyệt thi lại
-                              </button>
-                              <button
-                                type="button"
-                                className="eg-student-btn-force"
-                                onClick={() =>
-                                  setForceSubmittingStudent({
-                                    studentCode: student.student_code,
-                                    fullName: student.full_name,
-                                    sessionCode: student.session_code || 'EXAM88'
-                                  })
-                                }
-                                title="Cưỡng chế nộp bài hoặc đình chỉ thi khi vi phạm nặng"
-                              >
-                                Thu bài
-                              </button>
-                              <button
-                                type="button"
                                 className="eg-student-btn-edit"
                                 onClick={() => setEditingStudent(student)}
                                 title="Sửa thông tin học sinh"
@@ -1416,46 +1561,107 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
           {/* Realtime violation logs & attempts */}
           <div className="eg-dashboard-grid">
             <div className="eg-panel">
-              <h2 className="eg-dashboard-section-title eg-dashboard-log-title">
-                Nhật ký vi phạm AI thời gian thực
-              </h2>
-              {dashboard.logs.length === 0 ? (
-                <p className="eg-dashboard-empty">Chưa có vi phạm nào được ghi nhận trong phiên này.</p>
+              <div className="eg-panel-head-row">
+                <h2 className="eg-dashboard-section-title eg-dashboard-log-title">
+                  Nhật ký vi phạm AI thời gian thực
+                </h2>
+                <button
+                  type="button"
+                  className="eg-btn-clear-panel"
+                  onClick={handleClearProctoringLogs}
+                  disabled={dashboard.logs.length === 0}
+                  title="Xóa sạch toàn bộ nhật ký vi phạm"
+                >
+                  ↻ Làm sạch nhật ký
+                </button>
+              </div>
+              {violationStudentSummary.length === 0 ? (
+                <p className="eg-dashboard-empty">Chưa có thí sinh nào trong danh sách giám sát.</p>
               ) : (
-                <div className="eg-dashboard-log-list">
-                  {dashboard.logs.map((log) => (
-                    <div key={log.id} className="eg-dashboard-log">
-                      <div>
-                        <div className="eg-dashboard-log-student">
-                          <span className={`eg-status-tag ${
-                            log.violation_type === 'FACE_MISMATCH' || log.violation_type === 'MULTIPLE_FACES' || log.violation_type === 'PHONE_DETECTED' ? 'is-danger' : 'is-warning'
-                          }`} style={{ marginRight: '8px', fontWeight: 600 }}>
-                            {log.violation_type === 'FACE_MISMATCH' ? 'Khuôn mặt khác (Nghi thi hộ)' :
-                             log.violation_type === 'MULTIPLE_FACES' ? 'Nhiều người trong khung hình' :
-                             log.violation_type === 'PHONE_DETECTED' ? 'Dùng điện thoại (YOLOv8)' :
-                             log.violation_type === 'MATERIAL_DETECTED' ? 'Tài liệu nghi vấn (YOLOv8)' :
-                             log.violation_type === 'NO_FACE' ? 'Không có mặt thí sinh' :
-                             log.violation_type === 'TAB_SWITCH' ? 'Chuyển tab' :
-                             log.violation_type === 'WINDOW_BLUR' ? 'Mất tiêu điểm' :
-                             log.violation_type === 'FULLSCREEN_EXIT' ? 'Thoát toàn màn hình' : `[${log.violation_type}]`}
-                          </span>
-                          <strong>{log.student_code || 'SV2026001'}</strong> ({log.full_name || log.student_code || 'Thí sinh'})
-                        </div>
-                        <div className="eg-dashboard-log-evidence">
-                          Khoảng cách Euclidean:{' '}
-                          <strong>
-                            {log.euclidean_distance !== null && log.euclidean_distance !== undefined
-                              ? log.euclidean_distance
-                              : 'N/A'}
-                          </strong>{' '}
-                          · Bằng chứng: <code>{log.evidence_image_path}</code>
-                        </div>
+                <div className="eg-vlog-student-list">
+                  {violationStudentSummary.map((item) => {
+                    const count = item.violations.length;
+                    const isExpanded = expandedViolationStudent === item.student_code;
+                    const riskClass = count >= 3 ? 'is-high-risk' : count > 0 ? 'has-violations' : '';
+
+                    return (
+                      <div key={item.student_code} className={`eg-vlog-student-item ${riskClass}`}>
+                        <button
+                          type="button"
+                          className="eg-vlog-student-row"
+                          onClick={() =>
+                            setExpandedViolationStudent(isExpanded ? null : item.student_code)
+                          }
+                          aria-expanded={isExpanded}
+                        >
+                          <div className="eg-vlog-student-main">
+                            <span className="eg-vlog-chevron">{isExpanded ? '▾' : '▸'}</span>
+                            <div className="eg-vlog-student-info">
+                              <strong>{item.full_name}</strong>
+                              <span className="eg-vlog-student-code">{item.student_code}</span>
+                            </div>
+                          </div>
+
+                          <div className="eg-vlog-student-badges">
+                            <span
+                              className={`eg-status-tag ${
+                                item.exam_state === 'EXAMINING'
+                                  ? 'is-open'
+                                  : item.exam_state === 'SUBMITTED'
+                                    ? 'is-upcoming'
+                                    : 'is-completed'
+                              }`}
+                            >
+                              {item.exam_state_label}
+                            </span>
+                            <span className={`eg-vlog-count-pill ${count > 0 ? 'is-alert' : ''}`}>
+                              {count} vi phạm
+                            </span>
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="eg-vlog-detail-list">
+                            {count === 0 ? (
+                              <div className="eg-vlog-detail-empty">
+                                Thí sinh chưa ghi nhận vi phạm nào.
+                              </div>
+                            ) : (
+                              item.violations.map((log, idx) => (
+                                <button
+                                  key={log.id || idx}
+                                  type="button"
+                                  className="eg-vlog-detail-item"
+                                  onClick={() =>
+                                    setViewingViolationEvidence({
+                                      ...log,
+                                      student_code: item.student_code,
+                                      full_name: item.full_name
+                                    })
+                                  }
+                                  title="Nhấn để xem ảnh bằng chứng vi phạm"
+                                >
+                                  <div className="eg-vlog-detail-left">
+                                    <span className="eg-vlog-detail-type">
+                                      {getViolationLabel(log.violation_type)}
+                                    </span>
+                                    <span className="eg-vlog-detail-hint">
+                                      Nhấn để xem ảnh bằng chứng →
+                                    </span>
+                                  </div>
+                                  <span className="eg-dashboard-log-time">
+                                    {log.timestamp
+                                      ? new Date(log.timestamp).toLocaleTimeString('vi-VN')
+                                      : '—'}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <span className="eg-dashboard-log-time">
-                        {new Date(log.timestamp).toLocaleTimeString('vi-VN')}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1501,14 +1707,23 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   Đối soát ảnh chân dung chụp thực tế từ camera của thí sinh, chỉ số nhận diện khuôn mặt AI và duyệt cấp quyền vào thi.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 {pendingCheckinCount > 0 && (
-                  <button type="button" className="eg-primary-btn" onClick={handleApproveAllCheckin}>
-                    Duyệt tất cả ({pendingCheckinCount} thí sinh)
+                  <button type="button" className="eg-primary-btn" style={{ width: 'auto' }} onClick={handleApproveAllCheckin}>
+                    Duyệt tất cả ({pendingCheckinCount})
                   </button>
                 )}
                 <button type="button" className="eg-btn-cancel" onClick={fetchCheckinRequests} disabled={loadingCheckin}>
                   {loadingCheckin ? 'Đang tải...' : 'Làm mới'}
+                </button>
+                <button
+                  type="button"
+                  className="eg-btn-clear-panel"
+                  onClick={handleClearCheckinRequests}
+                  disabled={checkinRequests.length === 0}
+                  title="Làm sạch toàn bộ danh sách duyệt check-in"
+                >
+                  ↻ Làm sạch
                 </button>
               </div>
             </div>
@@ -1670,7 +1885,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   Tiếp nhận và xử lý sự cố thiết bị (Camera/Mic), ngắt kết nối mạng hoặc yêu cầu xin mở lại quyền thi của thí sinh trong thời gian thực.
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="eg-btn-cancel"
@@ -1678,6 +1893,15 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   disabled={loadingSupport}
                 >
                   {loadingSupport ? 'Đang tải...' : '↻ Làm mới'}
+                </button>
+                <button
+                  type="button"
+                  className="eg-btn-clear-panel"
+                  onClick={handleClearSupportRequests}
+                  disabled={supportRequests.length === 0}
+                  title="Làm sạch toàn bộ danh sách yêu cầu hỗ trợ & thu hồi"
+                >
+                  ↻ Làm sạch
                 </button>
               </div>
             </div>
@@ -1855,21 +2079,23 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                               >
                                 Từ chối
                               </button>
-                              <button
-                                type="button"
-                                className="eg-btn-reject-checkin"
-                                style={{ background: '#b91c1c', borderColor: '#991b1b', color: '#fff' }}
-                                onClick={() =>
-                                  setForceSubmittingStudent({
-                                    studentCode: req.student_code,
-                                    fullName: req.full_name,
-                                    sessionCode: req.session_code
-                                  })
-                                }
-                                title="Cưỡng chế thu bài khi phát hiện gian lận nghiêm trọng"
-                              >
-                                Cưỡng chế thu bài
-                              </button>
+                              {hasActiveSession && (
+                                <button
+                                  type="button"
+                                  className="eg-btn-reject-checkin"
+                                  style={{ background: '#b91c1c', borderColor: '#991b1b', color: '#fff' }}
+                                  onClick={() =>
+                                    setForceSubmittingStudent({
+                                      studentCode: req.student_code,
+                                      fullName: req.full_name,
+                                      sessionCode: req.session_code
+                                    })
+                                  }
+                                  title="Cưỡng chế thu bài khi phát hiện gian lận nghiêm trọng"
+                                >
+                                  Cưỡng chế thu bài
+                                </button>
+                              )}
                             </>
                           )}
 
@@ -1944,7 +2170,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                     <line x1="12" y1="5" x2="12" y2="19" />
                     <line x1="5" y1="12" x2="19" y2="12" />
                   </svg>
-                  <span>+ Tạo ca thi mới</span>
+                  <span>Tạo ca thi mới</span>
                 </button>
                 <span className="eg-dashboard-roster-count">{filteredSessions.length} ca thi</span>
               </div>
@@ -2019,7 +2245,6 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                       <th>Thời gian thi</th>
                       <th>Thời lượng</th>
                       <th>Phòng máy</th>
-                      <th>Bảo mật AI</th>
                       <th>Trạng thái</th>
                       <th style={{ textAlign: 'center', minWidth: '180px' }}>Thao tác</th>
                     </tr>
@@ -2040,8 +2265,6 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                         }
                       };
 
-                      const sec = ses.security_config || {};
-
                       return (
                         <tr key={ses.id || ses.session_id}>
                           <td>
@@ -2057,19 +2280,6 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                           </td>
                           <td><strong>{ses.duration_minutes || 60} phút</strong></td>
                           <td>{ses.room || 'Phòng trực tuyến'}</td>
-                          <td>
-                            <div className="eg-session-sec-badges">
-                              <span className={`eg-mini-badge ${sec.require_face_check !== false ? 'is-easy' : 'is-medium'}`} title="Nhận diện khuôn mặt AI">
-                                {sec.require_face_check !== false ? 'AI Face' : 'No Face'}
-                              </span>
-                              <span className={`eg-mini-badge ${sec.detect_tab_switch !== false ? 'is-medium' : 'is-hard'}`} title="Khóa chuyển tab & ứng dụng ngoài">
-                                {sec.detect_tab_switch !== false ? 'Tab Lock' : 'No Tab'}
-                              </span>
-                              <span className={`eg-mini-badge ${sec.require_fullscreen !== false ? 'is-hard' : 'is-medium'}`} title="Toàn màn hình">
-                                {sec.require_fullscreen !== false ? 'Fullscreen' : 'Window'}
-                              </span>
-                            </div>
-                          </td>
                           <td>
                             <span className={`eg-status-tag ${
                               isOpen ? 'is-open' : isUpcoming ? 'is-upcoming' : isCancelled ? 'is-hard' : 'is-completed'
@@ -2131,189 +2341,235 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       {activeTab === 'exams' && (
         <div className="eg-tab-content">
           <section className="eg-panel">
-            <div className="eg-dashboard-roster-header">
-              <div>
-                <h2 className="eg-dashboard-section-title">Danh sách bộ đề thi gốc & Ma trận trộn đề</h2>
-                <p className="eg-dashboard-roster-description">
-                  Khởi tạo bộ đề thi, thiết lập thời gian làm bài, cấu hình ma trận tỷ lệ câu hỏi Dễ / Trung bình / Khó và cơ chế đảo câu hỏi / đảo đáp án.
-                </p>
-              </div>
-              <div className="eg-dashboard-roster-actions">
-                <button
-                  type="button"
-                  className="eg-dashboard-add-student-btn"
-                  onClick={() => {
-                    setEditingExam(null);
-                    setShowExamModal(true);
-                  }}
-                  title="Tạo bộ đề thi gốc mới"
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                  <span>Tạo đề thi mới</span>
-                </button>
-                <span className="eg-dashboard-roster-count">{exams.length} bộ đề</span>
-              </div>
-            </div>
+            {!selectedExamSubject ? (
+              <>
+                <div className="eg-dashboard-roster-header">
+                  <div>
+                    <h2 className="eg-dashboard-section-title">Bộ đề thi theo môn học</h2>
+                    <p className="eg-dashboard-roster-description">
+                      Chọn một môn học bên dưới để xem danh sách bộ đề thi đã tạo (Đề 1, Đề 2...) hoặc tạo thêm đề thi mới cho môn đó.
+                    </p>
+                  </div>
+                  <div className="eg-dashboard-roster-actions">
+                    <span className="eg-dashboard-roster-count">{subjects.length} môn học</span>
+                    <span className="eg-dashboard-roster-count">{exams.length} bộ đề</span>
+                  </div>
+                </div>
 
-            {/* Exams search & filter toolbar */}
-            <div className="eg-dashboard-roster-toolbar">
-              <div className="eg-dashboard-search-wrap">
-                <svg className="eg-dashboard-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <input
-                  type="text"
-                  className="eg-dashboard-search-input"
-                  placeholder="Tìm theo mã đề thi (VD: EX_SEC_MID), tên đề, môn học..."
-                  value={examSearch}
-                  onChange={(e) => setExamSearch(e.target.value)}
-                />
-                {examSearch && (
-                  <button
-                    type="button"
-                    className="eg-dashboard-search-clear"
-                    onClick={() => setExamSearch('')}
-                    title="Xóa tìm kiếm"
-                    aria-label="Xóa tìm kiếm"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
+                {loadingSubjects || loadingExams ? (
+                  <p className="eg-dashboard-empty">Đang tải danh sách môn học...</p>
+                ) : subjects.length === 0 ? (
+                  <p className="eg-dashboard-empty">
+                    Chưa có môn học nào. Vui lòng tạo môn học ở mục "Môn học / Chủ đề" trước.
+                  </p>
+                ) : (
+                  <div className="eg-subject-picker-grid">
+                    {subjects.map((subj) => {
+                      const examCount = (exams || []).filter(
+                        (ex) => String(ex.subject_id) === String(subj.id)
+                      ).length;
+                      return (
+                        <button
+                          key={subj.id}
+                          type="button"
+                          className="eg-subject-picker-card"
+                          onClick={() => {
+                            setSelectedExamSubjectId(String(subj.id));
+                            setExamSearch('');
+                            setExamStatusFilter('ALL');
+                          }}
+                        >
+                          <div className="eg-subject-picker-top">
+                            <span className="eg-session-code-tag">{subj.subject_code}</span>
+                            <span className="eg-dashboard-roster-count">{examCount} bộ đề</span>
+                          </div>
+                          <h3 className="eg-subject-picker-name">{subj.subject_name}</h3>
+                          {subj.description && (
+                            <p className="eg-subject-picker-desc">{subj.description}</p>
+                          )}
+                          <span className="eg-subject-picker-cta">Xem danh sách bộ đề →</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-              </div>
-
-              <div className="eg-dashboard-filter-wrap">
-                <select
-                  className="eg-dashboard-filter-select"
-                  value={examStatusFilter}
-                  onChange={(e) => setExamStatusFilter(e.target.value)}
-                >
-                  <option value="ALL">Tất cả trạng thái ({exams.length})</option>
-                  <option value="ACTIVE">Sẵn sàng (ACTIVE)</option>
-                  <option value="DRAFT">Bản nháp (DRAFT)</option>
-                </select>
-                {(examSearch || examStatusFilter !== 'ALL') && (
-                  <button
-                    type="button"
-                    className="eg-dashboard-reset-filter"
-                    onClick={() => { setExamSearch(''); setExamStatusFilter('ALL'); }}
-                  >
-                    Đặt lại bộ lọc
-                  </button>
-                )}
-                <span className="eg-dashboard-matched-count">
-                  Hiển thị: <strong>{filteredExams.length}</strong> / {exams.length}
-                </span>
-              </div>
-            </div>
-
-            {/* Exams list / table */}
-            {loadingExams ? (
-              <p className="eg-dashboard-empty">Đang tải danh sách bộ đề thi...</p>
-            ) : filteredExams.length === 0 ? (
-              <p className="eg-dashboard-empty">
-                {exams.length === 0
-                  ? 'Chưa có bộ đề thi nào. Nhấn "+ Tạo đề thi mới" để tạo đề và cấu hình ma trận trộn.'
-                  : `Không tìm thấy bộ đề nào khớp với từ khóa "${examSearch}".`}
-              </p>
+              </>
             ) : (
-              <div className="eg-dashboard-roster-scroll">
-                <table className="eg-dashboard-roster-table eg-exams-table">
-                  <thead>
-                    <tr>
-                      <th>Mã đề gốc</th>
-                      <th>Tên bộ đề thi & Môn học</th>
-                      <th>Thời gian</th>
-                      <th>Quy mô đề</th>
-                      <th>Ma trận độ khó</th>
-                      <th>Cơ chế trộn đề</th>
-                      <th>Trạng thái</th>
-                      <th style={{ textAlign: 'center', minWidth: '130px' }}>Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredExams.map((ex) => (
-                      <tr key={ex.id}>
-                        <td>
-                          <span className="eg-session-code-tag">{ex.exam_code}</span>
-                        </td>
-                        <td>
-                          <strong>{ex.title}</strong>
-                          <div className="eg-table-subtext">
-                            {ex.subject_name ? `${ex.subject_code || ''} · ${ex.subject_name}` : 'Chưa phân môn'}
-                          </div>
-                        </td>
-                        <td>
-                          <strong>{ex.duration_minutes || 60} phút</strong>
-                        </td>
-                        <td>
-                          <div>{ex.total_questions || 20} câu</div>
-                          <div className="eg-table-subtext">Điểm đạt: {ex.passing_score ?? 5.0}đ</div>
-                        </td>
-                        <td>
-                          <div className="eg-matrix-summary">
-                            <span className="eg-mini-badge is-easy" title="Số câu dễ">{ex.easy_count ?? 8} Dễ</span>
-                            <span className="eg-mini-badge is-medium" title="Số câu trung bình">{ex.medium_count ?? 8} Vừa</span>
-                            <span className="eg-mini-badge is-hard" title="Số câu khó">{ex.hard_count ?? 4} Khó</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="eg-shuffle-badges">
-                            <span className={`eg-mini-tag ${ex.shuffle_questions ? 'is-on' : 'is-off'}`} title="Đảo thứ tự câu hỏi">
-                              {ex.shuffle_questions ? 'Đảo câu' : 'Thứ tự cố định'}
-                            </span>
-                            <span className={`eg-mini-tag ${ex.shuffle_answers ? 'is-on' : 'is-off'}`} title="Đảo đáp án A, B, C, D">
-                              {ex.shuffle_answers ? 'Đảo đáp án' : 'Đáp án cố định'}
-                            </span>
-                            <span className="eg-mini-tag is-variants">
-                              {ex.variants_count || 4} mã đề
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`eg-status-tag ${ex.status === 'ACTIVE' ? 'is-open' : 'is-completed'}`}>
-                            {ex.status === 'ACTIVE' ? 'Sẵn sàng' : 'Bản nháp'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <div className="eg-student-actions">
-                            <button
-                              type="button"
-                              className="eg-student-btn-edit"
-                              onClick={() => setEditingExam(ex)}
-                              title="Sửa cấu trúc đề thi & Ma trận"
-                            >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                              </svg>
-                              Sửa
-                            </button>
-                            <button
-                              type="button"
-                              className="eg-student-btn-delete"
-                              onClick={() => setDeletingExam(ex)}
-                              title="Xóa bộ đề thi"
-                            >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M3 6h18" />
-                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                              </svg>
-                              Xóa
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="eg-dashboard-roster-header">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="eg-btn-cancel"
+                        onClick={() => {
+                          setSelectedExamSubjectId('');
+                          setExamSearch('');
+                          setExamStatusFilter('ALL');
+                        }}
+                      >
+                        ← Chọn môn học khác
+                      </button>
+                      <span className="eg-session-code-tag">{selectedExamSubject.subject_code}</span>
+                    </div>
+                    <h2 className="eg-dashboard-section-title">
+                      Bộ đề thi môn: {selectedExamSubject.subject_name}
+                    </h2>
+                    <p className="eg-dashboard-roster-description">
+                      Quản lý các đề thi (Đề 1, Đề 2...) của môn học này. Đề thi luôn tự động đảo câu hỏi và đảo đáp án.
+                    </p>
+                  </div>
+                  <div className="eg-dashboard-roster-actions">
+                    <button
+                      type="button"
+                      className="eg-dashboard-add-student-btn"
+                      onClick={() => {
+                        setEditingExam(null);
+                        setShowExamModal(true);
+                      }}
+                      title="Tạo đề thi mới cho môn học này"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                      </svg>
+                      <span>Tạo đề thi mới</span>
+                    </button>
+                    <span className="eg-dashboard-roster-count">{filteredExams.length} bộ đề</span>
+                  </div>
+                </div>
+
+                {/* Exams search & subject switcher toolbar */}
+                <div className="eg-dashboard-roster-toolbar">
+                  <div className="eg-dashboard-search-wrap">
+                    <svg className="eg-dashboard-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                      type="text"
+                      className="eg-dashboard-search-input"
+                      placeholder="Tìm theo mã đề hoặc tên đề (VD: Đề 1)..."
+                      value={examSearch}
+                      onChange={(e) => setExamSearch(e.target.value)}
+                    />
+                    {examSearch && (
+                      <button
+                        type="button"
+                        className="eg-dashboard-search-clear"
+                        onClick={() => setExamSearch('')}
+                        title="Xóa tìm kiếm"
+                        aria-label="Xóa tìm kiếm"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="eg-dashboard-filter-wrap">
+                    <select
+                      className="eg-dashboard-filter-select"
+                      value={selectedExamSubjectId}
+                      onChange={(e) => {
+                        setSelectedExamSubjectId(e.target.value);
+                        setExamSearch('');
+                      }}
+                    >
+                      {(subjects || []).map((s) => {
+                        const count = (exams || []).filter((ex) => String(ex.subject_id) === String(s.id)).length;
+                        return (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.subject_code} — {s.subject_name} ({count} đề)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Exams table */}
+                {loadingExams ? (
+                  <p className="eg-dashboard-empty">Đang tải danh sách bộ đề thi...</p>
+                ) : filteredExams.length === 0 ? (
+                  <p className="eg-dashboard-empty">
+                    {examSearch
+                      ? `Không tìm thấy bộ đề nào khớp với từ khóa "${examSearch}".`
+                      : `Môn "${selectedExamSubject.subject_name}" chưa có đề thi nào. Nhấn "Tạo đề thi mới" để tạo Đề 1.`}
+                  </p>
+                ) : (
+                  <div className="eg-dashboard-roster-scroll">
+                    <table className="eg-dashboard-roster-table eg-exams-table">
+                      <thead>
+                        <tr>
+                          <th>Mã đề</th>
+                          <th>Tên bộ đề thi</th>
+                          <th>Số câu hỏi</th>
+                          <th>Thời gian</th>
+                          <th>Trạng thái</th>
+                          <th style={{ textAlign: 'center', minWidth: '130px' }}>Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredExams.map((ex) => (
+                          <tr key={ex.id}>
+                            <td>
+                              <span className="eg-session-code-tag">{ex.exam_code}</span>
+                            </td>
+                            <td>
+                              <strong>{ex.title}</strong>
+                              <div className="eg-table-subtext">
+                                {selectedExamSubject.subject_code} · {selectedExamSubject.subject_name}
+                              </div>
+                            </td>
+                            <td>
+                              <strong>{ex.total_questions || 40} câu</strong>
+                            </td>
+                            <td>
+                              <strong>{ex.duration_minutes || 60} phút</strong>
+                            </td>
+                            <td>
+                              <span className={`eg-status-tag ${ex.status === 'ACTIVE' ? 'is-open' : 'is-completed'}`}>
+                                {ex.status === 'ACTIVE' ? 'Sẵn sàng' : 'Bản nháp'}
+                              </span>
+                            </td>
+                            <td style={{ textAlign: 'center' }}>
+                              <div className="eg-student-actions">
+                                <button
+                                  type="button"
+                                  className="eg-student-btn-edit"
+                                  onClick={() => setEditingExam(ex)}
+                                  title="Sửa thông tin bộ đề thi"
+                                >
+                                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                  Sửa
+                                </button>
+                                <button
+                                  type="button"
+                                  className="eg-student-btn-delete"
+                                  onClick={() => setDeletingExam(ex)}
+                                  title="Xóa bộ đề thi"
+                                >
+                                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                    <path d="M3 6h18" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  </svg>
+                                  Xóa
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>
@@ -2325,179 +2581,234 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       {activeTab === 'questions' && (
         <div className="eg-tab-content">
           <section className="eg-panel">
-            <div className="eg-dashboard-roster-header">
-              <div>
-                <h2 className="eg-dashboard-section-title">Ngân hàng câu hỏi trắc nghiệm</h2>
-                <p className="eg-dashboard-roster-description">
-                  Thêm mới, sửa đổi phương án trả lời, mức độ khó và mã định danh câu hỏi trong ngân hàng đề.
-                </p>
-              </div>
-              <div className="eg-dashboard-roster-actions">
-                <button
-                  type="button"
-                  className="eg-dashboard-add-student-btn"
-                  onClick={() => {
-                    setEditingQuestion(null);
-                    setShowQuestionModal(true);
-                  }}
-                  title="Thêm câu hỏi mới vào ngân hàng"
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                  <span>Thêm câu hỏi</span>
-                </button>
-                <span className="eg-dashboard-roster-count">{questions.length} câu hỏi</span>
-              </div>
-            </div>
+            {!selectedQuestionSubject ? (
+              <>
+                <div className="eg-dashboard-roster-header">
+                  <div>
+                    <h2 className="eg-dashboard-section-title">Ngân hàng câu hỏi theo môn học</h2>
+                    <p className="eg-dashboard-roster-description">
+                      Chọn một môn học bên dưới để xem, tìm kiếm hoặc thêm mới câu hỏi trong ngân hàng đề của môn đó.
+                    </p>
+                  </div>
+                  <div className="eg-dashboard-roster-actions">
+                    <span className="eg-dashboard-roster-count">{subjects.length} môn học</span>
+                    <span className="eg-dashboard-roster-count">{questions.length} câu hỏi</span>
+                  </div>
+                </div>
 
-            {/* Questions search & difficulty filter toolbar */}
-            <div className="eg-dashboard-roster-toolbar">
-              <div className="eg-dashboard-search-wrap">
-                <svg className="eg-dashboard-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-                <input
-                  type="text"
-                  className="eg-dashboard-search-input"
-                  placeholder="Tìm theo mã câu hỏi (VD: CS101_Q01) hoặc nội dung..."
-                  value={questionSearch}
-                  onChange={(e) => setQuestionSearch(e.target.value)}
-                />
-                {questionSearch && (
-                  <button
-                    type="button"
-                    className="eg-dashboard-search-clear"
-                    onClick={() => setQuestionSearch('')}
-                    title="Xóa tìm kiếm"
-                    aria-label="Xóa tìm kiếm"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
+                {loadingSubjects || loadingQuestions ? (
+                  <p className="eg-dashboard-empty">Đang tải danh sách môn học...</p>
+                ) : subjects.length === 0 ? (
+                  <p className="eg-dashboard-empty">
+                    Chưa có môn học nào. Vui lòng tạo môn học ở mục "Môn học / Chủ đề" trước.
+                  </p>
+                ) : (
+                  <div className="eg-subject-picker-grid">
+                    {subjects.map((subj) => {
+                      const qCount = (questions || []).filter(
+                        (item) => String(item.subject_id) === String(subj.id)
+                      ).length;
+                      return (
+                        <button
+                          key={subj.id}
+                          type="button"
+                          className="eg-subject-picker-card"
+                          onClick={() => {
+                            setSelectedQuestionSubjectId(String(subj.id));
+                            setQuestionSearch('');
+                          }}
+                        >
+                          <div className="eg-subject-picker-top">
+                            <span className="eg-session-code-tag">{subj.subject_code}</span>
+                            <span className="eg-dashboard-roster-count">{qCount} câu hỏi</span>
+                          </div>
+                          <h3 className="eg-subject-picker-name">{subj.subject_name}</h3>
+                          {subj.description && (
+                            <p className="eg-subject-picker-desc">{subj.description}</p>
+                          )}
+                          <span className="eg-subject-picker-cta">Xem ngân hàng câu hỏi →</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
-              </div>
-
-              <div className="eg-dashboard-filter-wrap">
-                <select
-                  className="eg-dashboard-filter-select"
-                  value={questionDifficultyFilter}
-                  onChange={(e) => setQuestionDifficultyFilter(e.target.value)}
-                >
-                  <option value="ALL">Tất cả mức độ ({questions.length})</option>
-                  <option value="EASY">Dễ (EASY)</option>
-                  <option value="MEDIUM">Trung bình (MEDIUM)</option>
-                  <option value="HARD">Khó (HARD)</option>
-                </select>
-                {(questionSearch || questionDifficultyFilter !== 'ALL') && (
-                  <button
-                    type="button"
-                    className="eg-dashboard-reset-filter"
-                    onClick={() => { setQuestionSearch(''); setQuestionDifficultyFilter('ALL'); }}
-                  >
-                    Đặt lại bộ lọc
-                  </button>
-                )}
-                <span className="eg-dashboard-matched-count">
-                  Hiển thị: <strong>{filteredQuestions.length}</strong> / {questions.length}
-                </span>
-              </div>
-            </div>
-
-            {/* Questions List */}
-            {loadingQuestions ? (
-              <p className="eg-dashboard-empty">Đang tải ngân hàng câu hỏi...</p>
-            ) : filteredQuestions.length === 0 ? (
-              <p className="eg-dashboard-empty">
-                {questions.length === 0
-                  ? 'Chưa có câu hỏi nào trong ngân hàng đề. Nhấn nút "+ Thêm câu hỏi" để bắt đầu.'
-                  : `Không tìm thấy câu hỏi nào khớp với từ khóa "${questionSearch}".`}
-              </p>
+              </>
             ) : (
-              <div className="eg-questions-list">
-                {filteredQuestions.map((q, index) => {
-                  const difficultyMeta = {
-                    EASY: { label: 'Dễ', class: 'is-easy' },
-                    MEDIUM: { label: 'Trung bình', class: 'is-medium' },
-                    HARD: { label: 'Khó', class: 'is-hard' }
-                  }[q.difficulty_level] || { label: q.difficulty_level || 'Trung bình', class: 'is-medium' };
-
-                  return (
-                    <div key={q.id || index} className="eg-question-card">
-                      <div className="eg-question-card-header">
-                        <div className="eg-question-meta">
-                          <span className="eg-question-index">#{index + 1}</span>
-                          <span className="eg-question-code-badge">
-                            {q.question_code || `CH${String(index + 1).padStart(3, '0')}`}
-                          </span>
-                          <span className={`eg-difficulty-tag ${difficultyMeta.class}`}>
-                            {difficultyMeta.label}
-                          </span>
-                        </div>
-
-                        <div className="eg-question-actions">
-                          <button
-                            type="button"
-                            className="eg-question-btn-edit"
-                            onClick={() => setEditingQuestion(q)}
-                            title="Sửa câu hỏi và các phương án trả lời"
-                          >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                            </svg>
-                            Sửa
-                          </button>
-                          <button
-                            type="button"
-                            className="eg-question-btn-delete"
-                            onClick={() => setDeletingQuestion(q)}
-                            title="Xóa / Ngừng sử dụng câu hỏi"
-                          >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M3 6h18" />
-                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                            </svg>
-                            Xóa
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="eg-question-card-content">
-                        {q.content}
-                      </div>
-
-                      {/* Answer Choices Grid */}
-                      {Array.isArray(q.answers) && q.answers.length > 0 && (
-                        <div className="eg-answers-grid">
-                          {q.answers.map((ans, aIdx) => {
-                            const letters = ['A', 'B', 'C', 'D'];
-                            const isCorrect = Boolean(ans.is_correct);
-                            return (
-                              <div
-                                key={ans.id || aIdx}
-                                className={`eg-answer-item ${isCorrect ? 'is-correct' : ''}`}
-                              >
-                                <span className="eg-answer-letter">{letters[aIdx] || String(aIdx + 1)}</span>
-                                <span className="eg-answer-text">{ans.answer_text}</span>
-                                {isCorrect && (
-                                  <span className="eg-correct-badge" title="Đáp án đúng">
-                                    Đúng
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+              <>
+                <div className="eg-dashboard-roster-header">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="eg-btn-cancel"
+                        onClick={() => {
+                          setSelectedQuestionSubjectId('');
+                          setQuestionSearch('');
+                        }}
+                      >
+                        ← Chọn môn học khác
+                      </button>
+                      <span className="eg-session-code-tag">{selectedQuestionSubject.subject_code}</span>
                     </div>
-                  );
-                })}
-              </div>
+                    <h2 className="eg-dashboard-section-title">
+                      Ngân hàng câu hỏi: {selectedQuestionSubject.subject_name}
+                    </h2>
+                    <p className="eg-dashboard-roster-description">
+                      Thêm mới, chỉnh sửa hoặc xóa câu hỏi trắc nghiệm thuộc môn học này.
+                    </p>
+                  </div>
+                  <div className="eg-dashboard-roster-actions">
+                    <button
+                      type="button"
+                      className="eg-dashboard-add-student-btn"
+                      onClick={() => {
+                        setEditingQuestion(null);
+                        setShowQuestionModal(true);
+                      }}
+                      title="Thêm câu hỏi mới vào môn học này"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                      </svg>
+                      <span>Thêm câu hỏi</span>
+                    </button>
+                    <span className="eg-dashboard-roster-count">{filteredQuestions.length} câu hỏi</span>
+                  </div>
+                </div>
+
+                {/* Thanh tìm kiếm câu hỏi trong môn học đang chọn */}
+                <div className="eg-dashboard-roster-toolbar">
+                  <div className="eg-dashboard-search-wrap">
+                    <svg className="eg-dashboard-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                      type="text"
+                      className="eg-dashboard-search-input"
+                      placeholder="Tìm theo mã câu hỏi hoặc nội dung trong môn học này..."
+                      value={questionSearch}
+                      onChange={(e) => setQuestionSearch(e.target.value)}
+                    />
+                    {questionSearch && (
+                      <button
+                        type="button"
+                        className="eg-dashboard-search-clear"
+                        onClick={() => setQuestionSearch('')}
+                        title="Xóa tìm kiếm"
+                        aria-label="Xóa tìm kiếm"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="eg-dashboard-filter-wrap">
+                    <select
+                      className="eg-dashboard-filter-select"
+                      value={selectedQuestionSubjectId}
+                      onChange={(e) => {
+                        setSelectedQuestionSubjectId(e.target.value);
+                        setQuestionSearch('');
+                      }}
+                    >
+                      {(subjects || []).map((s) => {
+                        const count = (questions || []).filter((item) => String(item.subject_id) === String(s.id)).length;
+                        return (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.subject_code} — {s.subject_name} ({count})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Danh sách câu hỏi của môn học đang chọn */}
+                {loadingQuestions ? (
+                  <p className="eg-dashboard-empty">Đang tải câu hỏi của môn học...</p>
+                ) : filteredQuestions.length === 0 ? (
+                  <p className="eg-dashboard-empty">
+                    {questionSearch
+                      ? `Không tìm thấy câu hỏi nào khớp với từ khóa "${questionSearch}".`
+                      : `Môn "${selectedQuestionSubject.subject_name}" chưa có câu hỏi nào. Nhấn "+ Thêm câu hỏi" để tạo mới.`}
+                  </p>
+                ) : (
+                  <div className="eg-questions-list">
+                    {filteredQuestions.map((q, index) => (
+                      <div key={q.id || index} className="eg-question-card">
+                        <div className="eg-question-card-header">
+                          <div className="eg-question-meta">
+                            <span className="eg-question-index">#{index + 1}</span>
+                            <span className="eg-question-code-badge">
+                              {q.question_code || `CH${String(index + 1).padStart(3, '0')}`}
+                            </span>
+                          </div>
+
+                          <div className="eg-question-actions">
+                            <button
+                              type="button"
+                              className="eg-question-btn-edit"
+                              onClick={() => setEditingQuestion(q)}
+                              title="Sửa câu hỏi và các phương án trả lời"
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                              </svg>
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              className="eg-question-btn-delete"
+                              onClick={() => setDeletingQuestion(q)}
+                              title="Xóa / Ngừng sử dụng câu hỏi"
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M3 6h18" />
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                              </svg>
+                              Xóa
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="eg-question-card-content">
+                          {q.content}
+                        </div>
+
+                        {/* Answer Choices Grid */}
+                        {Array.isArray(q.answers) && q.answers.length > 0 && (
+                          <div className="eg-answers-grid">
+                            {q.answers.map((ans, aIdx) => {
+                              const letters = ['A', 'B', 'C', 'D'];
+                              const isCorrect = Boolean(ans.is_correct);
+                              return (
+                                <div
+                                  key={ans.id || aIdx}
+                                  className={`eg-answer-item ${isCorrect ? 'is-correct' : ''}`}
+                                >
+                                  <span className="eg-answer-letter">{letters[aIdx] || String(aIdx + 1)}</span>
+                                  <span className="eg-answer-text">{ans.answer_text}</span>
+                                  {isCorrect && (
+                                    <span className="eg-correct-badge" title="Đáp án đúng">
+                                      Đúng
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>
@@ -2711,6 +3022,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         isOpen={showQuestionModal || Boolean(editingQuestion)}
         question={editingQuestion}
         subjects={subjects}
+        defaultSubjectId={selectedQuestionSubjectId}
         onClose={() => {
           setShowQuestionModal(false);
           setEditingQuestion(null);
@@ -2749,11 +3061,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         onSubjectDeleted={handleSubjectDeleted}
       />
 
-      {/* Exam Add/Edit Modal with Shuffle Matrix */}
+      {/* Exam Add/Edit Modal */}
       <ExamModal
         isOpen={showExamModal || Boolean(editingExam)}
         exam={editingExam}
         subjects={subjects}
+        defaultSubjectId={selectedExamSubjectId}
+        existingExams={exams}
         onClose={() => {
           setShowExamModal(false);
           setEditingExam(null);
@@ -2775,6 +3089,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       <SessionModal
         isOpen={showSessionModal || Boolean(editingSession)}
         session={editingSession}
+        subjects={subjects}
         exams={exams}
         onClose={() => {
           setShowSessionModal(false);
@@ -2782,6 +3097,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         }}
         token={token}
         onSessionSaved={handleSessionSaved}
+        onExamCreated={handleExamSaved}
       />
 
       {/* Close or Cancel Session Modal */}
@@ -2793,6 +3109,100 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         onStatusChanged={handleSessionStatusChanged}
         onSessionDeleted={handleSessionDeleted}
       />
+
+      {/* Modal Xem Ảnh Bằng Chứng Vi Phạm */}
+      {viewingViolationEvidence && (
+        <div className="eg-modal-overlay" onClick={() => setViewingViolationEvidence(null)}>
+          <div className="eg-modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+            <div className="eg-modal-header" style={{ background: '#fef2f2', borderBottom: '1px solid #fecaca' }}>
+              <div>
+                <h2 className="eg-modal-title" style={{ color: '#991b1b' }}>
+                  Bằng chứng vi phạm — {viewingViolationEvidence.full_name}
+                </h2>
+                <p className="eg-modal-subtitle" style={{ color: '#b91c1c' }}>
+                  Mã SV: <strong>{viewingViolationEvidence.student_code}</strong> · Thời gian:{' '}
+                  <strong>
+                    {viewingViolationEvidence.timestamp
+                      ? new Date(viewingViolationEvidence.timestamp).toLocaleString('vi-VN')
+                      : '—'}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                className="eg-modal-close"
+                onClick={() => setViewingViolationEvidence(null)}
+                aria-label="Đóng"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="eg-modal-body">
+              <div className="eg-vlog-evidence-meta">
+                <div>
+                  <span>Loại vi phạm:</span>{' '}
+                  <strong style={{ color: '#b91c1c' }}>
+                    {getViolationLabel(viewingViolationEvidence.violation_type)}
+                  </strong>
+                </div>
+                {viewingViolationEvidence.euclidean_distance !== null &&
+                  viewingViolationEvidence.euclidean_distance !== undefined && (
+                    <div>
+                      <span>Khoảng cách Euclidean:</span>{' '}
+                      <strong>{viewingViolationEvidence.euclidean_distance}</strong>
+                    </div>
+                  )}
+              </div>
+
+              {(() => {
+                const ev = viewingViolationEvidence.evidence_image_path || '';
+                const isImage =
+                  (ev.startsWith('/uploads/') && ev !== '/uploads/evidence_default.jpg') ||
+                  ev.startsWith('data:image/') ||
+                  ev.startsWith('http');
+
+                if (isImage) {
+                  return (
+                    <div className="eg-vlog-evidence-img-wrap">
+                      <img
+                        src={ev}
+                        alt="Ảnh bằng chứng vi phạm"
+                        className="eg-vlog-evidence-img"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                          if (e.currentTarget.nextSibling) {
+                            e.currentTarget.nextSibling.style.display = 'block';
+                          }
+                        }}
+                      />
+                      <div className="eg-vlog-evidence-fallback" style={{ display: 'none' }}>
+                        Không tìm thấy tệp ảnh bằng chứng ({ev}).
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="eg-vlog-evidence-fallback">
+                    {ev && ev !== '/uploads/evidence_default.jpg'
+                      ? `Ghi chú hệ thống: ${ev}`
+                      : 'Vi phạm này không có ảnh chụp camera đính kèm (được ghi nhận trước khi bật chụp ảnh bằng chứng tự động hoặc camera tắt).'}
+                  </div>
+                );
+              })()}
+            </div>
+            <div className="eg-modal-footer">
+              <button
+                type="button"
+                className="eg-btn-submit"
+                onClick={() => setViewingViolationEvidence(null)}
+              >
+                Đóng cửa sổ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Snapshot Zoom Modal */}
       {viewingSnapshot && (
@@ -2886,28 +3296,22 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
             </div>
             <div className="eg-modal-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="eg-student-btn-resume"
-                  style={{ padding: '8px 14px', fontSize: '13px' }}
-                  onClick={() => handleAllowResume(selectedLiveCam.studentCode, selectedLiveCam.sessionCode, selectedLiveCam.fullName)}
-                >
-                  Duyệt tiếp tục thi (Sự cố mạng)
-                </button>
-                <button
-                  type="button"
-                  className="eg-student-btn-force"
-                  style={{ padding: '8px 14px', fontSize: '13px' }}
-                  onClick={() => {
-                    const target = { ...selectedLiveCam };
-                    setSelectedLiveCam(null);
-                    setForceSubmittingStudent(target);
-                  }}
-                >
-                  Cưỡng chế nộp bài
-                </button>
+                {hasActiveSession && (
+                  <button
+                    type="button"
+                    className="eg-student-btn-force"
+                    style={{ padding: '7px 12px', fontSize: '12.5px' }}
+                    onClick={() => {
+                      const target = { ...selectedLiveCam };
+                      setSelectedLiveCam(null);
+                      setForceSubmittingStudent(target);
+                    }}
+                  >
+                    Cưỡng chế nộp bài
+                  </button>
+                )}
               </div>
-              <button type="button" className="eg-primary-btn" onClick={() => setSelectedLiveCam(null)}>
+              <button type="button" className="eg-primary-btn" style={{ width: 'auto' }} onClick={() => setSelectedLiveCam(null)}>
                 Đóng cửa sổ
               </button>
             </div>
@@ -2918,14 +3322,14 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       {/* Modal Cưỡng chế nộp bài (Thu bài) */}
       {forceSubmittingStudent && (
         <div className="eg-modal-overlay" onClick={() => !submittingForce && setForceSubmittingStudent(null)}>
-          <div className="eg-modal-card eg-force-submit-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
-            <div className="eg-modal-header" style={{ borderBottom: '1px solid #fee2e2', background: '#fef2f2' }}>
+          <div className="eg-modal-card eg-force-submit-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+            <div className="eg-modal-header" style={{ borderBottom: '1px solid #fee2e2', background: '#fef2f2', padding: '10px 14px' }}>
               <div>
-                <h2 className="eg-modal-title" style={{ color: '#991b1b', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                <h2 className="eg-modal-title" style={{ color: '#991b1b', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px', margin: 0 }}>
                   Xác nhận cưỡng chế thu bài thi
                 </h2>
-                <span style={{ fontSize: '12px', color: '#b91c1c' }}>
-                  Áp dụng khi thí sinh vi phạm nghiêm trọng quy chế phòng thi hoặc gian lận
+                <span style={{ fontSize: '11.5px', color: '#b91c1c' }}>
+                  Áp dụng khi thí sinh vi phạm nghiêm trọng quy chế phòng thi
                 </span>
               </div>
               <button
@@ -2935,30 +3339,31 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 disabled={submittingForce}
                 aria-label="Đóng"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <line x1="18" y1="6" x2="6" y2="18" />
                   <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
               </button>
             </div>
 
-            <div className="eg-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px', paddingTop: '16px' }}>
+            <div className="eg-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 14px' }}>
               <div className="eg-force-target-card">
-                <div style={{ fontSize: '12.5px', color: '#475569' }}>Thí sinh bị xử lý:</div>
-                <div style={{ fontSize: '16px', fontWeight: 700, color: '#0f172a', marginTop: '2px' }}>
-                  {forceSubmittingStudent.fullName || 'Thí sinh'} ({forceSubmittingStudent.studentCode})
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b' }}>
-                  Ca thi: <strong>{forceSubmittingStudent.sessionCode || 'EXAM88'}</strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#0f172a' }}>
+                    {forceSubmittingStudent.fullName || 'Thí sinh'} ({forceSubmittingStudent.studentCode})
+                  </div>
+                  <span style={{ fontSize: '11.5px', color: '#475569' }}>
+                    Ca thi: <strong>{forceSubmittingStudent.sessionCode || 'EXAM88'}</strong>
+                  </span>
                 </div>
               </div>
 
-              <div className="eg-dashboard-alert-banner is-error" style={{ margin: 0, fontSize: '12.5px' }}>
-                <strong>Lưu ý quan trọng:</strong> Hành động này sẽ lập tức dừng bài làm của thí sinh, khóa màn hình thi và tự động tính điểm dựa trên các đáp án thí sinh đã hoàn thành trước đó.
+              <div className="eg-dashboard-alert-banner is-error" style={{ margin: 0, padding: '7px 10px', fontSize: '11.5px', lineHeight: 1.35, borderRadius: '7px' }}>
+                <span><strong>Lưu ý:</strong> Dừng bài thi ngay lập tức, khóa màn hình và tự động tính điểm các câu đã làm.</span>
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#1e293b', marginBottom: '8px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#1e293b', marginBottom: '5px' }}>
                   Chọn lý do cưỡng chế thu bài / đình chỉ thi:
                 </label>
                 <div className="eg-force-reasons-list">
@@ -3045,7 +3450,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               </div>
             </div>
 
-            <div className="eg-modal-footer" style={{ borderTop: '1px solid #f1f5f9', background: '#fafafa' }}>
+            <div className="eg-modal-footer" style={{ borderTop: '1px solid #f1f5f9', background: '#fafafa', padding: '10px 14px' }}>
               <button
                 type="button"
                 className="eg-btn-cancel"
@@ -3057,7 +3462,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               <button
                 type="button"
                 className="eg-btn-delete"
-                style={{ background: '#dc2626', borderColor: '#b91c1c', color: '#fff', fontWeight: 600, padding: '9px 16px' }}
+                style={{ background: '#dc2626', borderColor: '#b91c1c', color: '#fff', fontWeight: 600, padding: '7px 14px', fontSize: '12.5px', borderRadius: '7px', border: '1px solid #b91c1c', cursor: 'pointer' }}
                 onClick={handleExecuteForceSubmit}
                 disabled={submittingForce || (forceReasonOption === 'OTHER' && !customForceReason.trim())}
               >

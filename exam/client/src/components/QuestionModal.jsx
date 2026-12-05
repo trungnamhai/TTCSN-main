@@ -8,7 +8,9 @@ export default function QuestionModal({
   token,
   question, // null nếu là tạo mới, object nếu là sửa
   subjects = [],
-  onSaved
+  defaultSubjectId = '',
+  onSaved,
+  onQuestionSaved
 }) {
   const isEdit = Boolean(question);
 
@@ -54,7 +56,7 @@ export default function QuestionModal({
         setQuestionCode(`Q_${Date.now().toString().slice(-4)}`);
         setContent('');
         setDifficultyLevel('MEDIUM');
-        setSubjectId(subjects[0]?.id || 1);
+        setSubjectId(defaultSubjectId || subjects[0]?.id || 1);
         setAnswers([
           { answer_text: '', is_correct: true },
           { answer_text: '', is_correct: false },
@@ -65,7 +67,7 @@ export default function QuestionModal({
       setError('');
       setSuccess('');
     }
-  }, [isOpen, question, subjects]);
+  }, [isOpen, question, subjects, defaultSubjectId]);
 
   if (!isOpen) return null;
 
@@ -126,8 +128,9 @@ export default function QuestionModal({
       });
 
       setSuccess(response.message || 'Lưu câu hỏi thành công!');
-      if (onSaved) {
-        onSaved(response.question, isEdit);
+      const saveCallback = onQuestionSaved || onSaved;
+      if (saveCallback) {
+        saveCallback(response.question, isEdit);
       }
       setTimeout(() => {
         onClose();
@@ -173,7 +176,7 @@ export default function QuestionModal({
             <p className="qm-subtitle">
               {isEdit
                 ? `Đang chỉnh sửa câu hỏi: ${questionCode}`
-                : 'Nhập nội dung, mức độ và thiết lập 4 phương án trả lời'}
+                : 'Chọn môn học, nhập nội dung và thiết lập 4 phương án trả lời'}
             </p>
           </div>
           <button
@@ -245,24 +248,6 @@ export default function QuestionModal({
                     </option>
                   ))
                 )}
-              </select>
-            </div>
-
-            {/* Mức độ khó */}
-            <div className="qm-form-group">
-              <label className="qm-label" htmlFor="qm-diff">
-                Mức độ khó <span className="qm-required">*</span>
-              </label>
-              <select
-                id="qm-diff"
-                className="qm-input qm-select"
-                value={difficultyLevel}
-                onChange={(e) => setDifficultyLevel(e.target.value)}
-              >
-                <option value="EASY">Dễ (EASY)</option>
-                <option value="MEDIUM">Trung bình (MEDIUM)</option>
-                <option value="HARD">Khó (HARD)</option>
-                <option value="EXPERT">Rất khó (EXPERT)</option>
               </select>
             </div>
           </div>

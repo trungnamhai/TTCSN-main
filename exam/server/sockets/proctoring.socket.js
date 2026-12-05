@@ -10,7 +10,16 @@ module.exports = function setupProctoringSocket(io) {
     }
 
     try {
-      socket.user = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, JWT_SECRET);
+      if (decoded && decoded.role_name) {
+        const r = decoded.role_name.toUpperCase();
+        if (r === 'GIANGVIEN' || r === 'GIẢNG VIÊN' || r === 'GV' || r === 'ADMIN') {
+          decoded.role_name = 'TEACHER';
+        } else {
+          decoded.role_name = r;
+        }
+      }
+      socket.user = decoded;
       return next();
     } catch (error) {
       return next(new Error('Phiên đăng nhập không hợp lệ.'));
@@ -47,20 +56,34 @@ module.exports = function setupProctoringSocket(io) {
     });
 
     socket.on('student:camera_heartbeat', (payload) => {
-      io.emit('proctoring:live_heartbeat', {
+      if (user.role_name !== 'STUDENT') return;
+      io.to('TEACHERS').emit('proctoring:live_heartbeat', {
         ...payload,
+        studentCode: user.username,
+        fullName: user.full_name || payload?.fullName || user.username,
+        timestamp: new Date().toISOString()
+      });
+    });
+
+    socket.on('student:camera_stopped', () => {
+      if (user.role_name !== 'STUDENT') return;
+      io.to('TEACHERS').emit('proctoring:camera_stopped', {
+        studentCode: user.username,
         timestamp: new Date().toISOString()
       });
     });
 
     socket.on('student:send_support_request', (payload) => {
-      io.emit('teacher:new_support_request', {
+      if (user.role_name !== 'STUDENT') return;
+      io.to('TEACHERS').emit('teacher:new_support_request', {
         ...payload,
+        student_code: user.username,
         timestamp: new Date().toISOString()
       });
     });
 
     socket.on('teacher:reply_support_request', (payload) => {
+      if (user.role_name !== 'TEACHER') return;
       io.emit('student:support_decision', {
         ...payload,
         timestamp: new Date().toISOString()
@@ -68,6 +91,7 @@ module.exports = function setupProctoringSocket(io) {
     });
 
     socket.on('teacher:force_submit_student', (payload) => {
+      if (user.role_name !== 'TEACHER') return;
       io.emit('student:force_submitted', {
         ...payload,
         timestamp: new Date().toISOString()
@@ -75,6 +99,7 @@ module.exports = function setupProctoringSocket(io) {
     });
 
     socket.on('teacher:allow_resume_student', (payload) => {
+      if (user.role_name !== 'TEACHER') return;
       io.emit('student:resume_exam_permission', {
         ...payload,
         timestamp: new Date().toISOString()
@@ -87,6 +112,10 @@ module.exports = function setupProctoringSocket(io) {
         io.to('TEACHERS').emit('teacher:student_presence', {
           username: wentOffline.username,
           isOnline: false,
+          timestamp: new Date().toISOString()
+        });
+        io.to('TEACHERS').emit('proctoring:camera_stopped', {
+          studentCode: wentOffline.username,
           timestamp: new Date().toISOString()
         });
       }

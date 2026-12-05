@@ -21,23 +21,6 @@ function verifyToken(req, res, next) {
     }
     next();
   } catch (err) {
-    if (token && token.startsWith('sample-jwt-token-')) {
-      const username = token.replace('sample-jwt-token-', '');
-      const uUpper = username.toUpperCase();
-      const isTeacher =
-        uUpper.startsWith('GV') ||
-        uUpper.includes('TEACHER') ||
-        uUpper.includes('THS') ||
-        uUpper.includes('PHAMTHEANH') ||
-        uUpper === 'ANHPT';
-
-      req.user = {
-        id: 0,
-        username,
-        role_name: isTeacher ? 'TEACHER' : 'STUDENT'
-      };
-      return next();
-    }
     return res.status(401).json({ message: 'Token không hợp lệ hoặc đã hết hạn.' });
   }
 }
@@ -50,14 +33,6 @@ function requireRole(allowedRoles = []) {
     const userRole = (req.user.role_name || '').toUpperCase();
     const normalizedAllowed = allowedRoles.map((r) => r.toUpperCase());
 
-    const uUpper = (req.user.username || '').toUpperCase();
-    const isTeacherUser =
-      ['THSPHAMTHEANH', 'ANHPT', 'GV001', 'TEACHER', 'ADMIN', 'GIANGVIEN'].includes(uUpper) ||
-      uUpper.startsWith('GV') ||
-      uUpper.startsWith('THS') ||
-      uUpper.includes('PHAMTHEANH') ||
-      uUpper.includes('TEACHER');
-
     const isTeacherRole =
       userRole === 'TEACHER' ||
       userRole === 'GIANGVIEN' ||
@@ -67,7 +42,7 @@ function requireRole(allowedRoles = []) {
 
     if (
       normalizedAllowed.includes(userRole) ||
-      (normalizedAllowed.includes('TEACHER') && (isTeacherRole || isTeacherUser))
+      (normalizedAllowed.includes('TEACHER') && isTeacherRole)
     ) {
       return next();
     }

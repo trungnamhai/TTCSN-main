@@ -1,72 +1,105 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { apiRequest } from '../services/api';
 import './SessionModal.css';
 
-export default function SessionModal({ isOpen, session, exams = [], onClose, token, onSessionSaved }) {
+export default function SessionModal({
+  isOpen,
+  session,
+  subjects = [],
+  exams = [],
+  onClose,
+  token,
+  onSessionSaved,
+  onExamCreated
+}) {
   const isEditing = Boolean(session && session.id);
 
   const [sessionCode, setSessionCode] = useState('');
-  const [title, setTitle] = useState('');
+  const [subjectId, setSubjectId] = useState('');
+  const [examMode, setExamMode] = useState('EXISTING'); // 'EXISTING' | 'RANDOM'
   const [examId, setExamId] = useState('');
+  const [randomQuestionCount, setRandomQuestionCount] = useState(40);
+  const [title, setTitle] = useState('');
   const [room, setRoom] = useState('Phòng thi Trực tuyến 01');
   const [examDate, setExamDate] = useState('');
   const [timeRange, setTimeRange] = useState('08:00 - 09:30');
   const [durationMinutes, setDurationMinutes] = useState(60);
 
-  // Security & Anti-Cheat Configuration
-  const [requireFaceCheck, setRequireFaceCheck] = useState(true);
-  const [maxFaceDistance, setMaxFaceDistance] = useState(0.60);
-  const [detectMultipleFaces, setDetectMultipleFaces] = useState(true);
-  const [detectTabSwitch, setDetectTabSwitch] = useState(true);
-  const [requireFullscreen, setRequireFullscreen] = useState(true);
-  const [preventCopyPaste, setPreventCopyPaste] = useState(true);
-  const [maxViolations, setMaxViolations] = useState(3);
-
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Các bộ đề thi thuộc môn học đang chọn
+  const subjectExams = useMemo(() => {
+    if (!subjectId) return exams || [];
+    return (exams || []).filter((ex) => String(ex.subject_id) === String(subjectId));
+  }, [exams, subjectId]);
+
+  const selectedSubject = useMemo(
+    () => (subjects || []).find((s) => String(s.id) === String(subjectId)) || null,
+    [subjects, subjectId]
+  );
 
   useEffect(() => {
     if (isOpen) {
       if (session) {
+        const linkedExam = (exams || []).find((ex) => String(ex.id) === String(session.exam_id));
+        const initSubjId = linkedExam?.subject_id || subjects[0]?.id || '';
         setSessionCode(session.session_code || '');
+        setSubjectId(String(initSubjId));
+        setExamMode('EXISTING');
+        setExamId(String(session.exam_id || linkedExam?.id || ''));
+        setRandomQuestionCount(40);
         setTitle(session.title || '');
-        setExamId(session.exam_id || (exams[0]?.id || ''));
         setRoom(session.room || 'Phòng thi Trực tuyến 01');
         setExamDate(session.exam_date || new Date().toLocaleDateString('vi-VN'));
         setTimeRange(session.time_range || '08:00 - 09:30');
         setDurationMinutes(session.duration_minutes || 60);
-
-        const sec = session.security_config || {};
-        setRequireFaceCheck(sec.require_face_check !== false);
-        setMaxFaceDistance(sec.max_face_distance !== undefined ? sec.max_face_distance : 0.60);
-        setDetectMultipleFaces(sec.detect_multiple_faces !== false);
-        setDetectTabSwitch(sec.detect_tab_switch !== false);
-        setRequireFullscreen(sec.require_fullscreen !== false);
-        setPreventCopyPaste(sec.prevent_copy_paste !== false);
-        setMaxViolations(sec.max_violations !== undefined ? sec.max_violations : 3);
       } else {
-        const randomCode = `EXAM${Math.floor(10 + Math.random() * 90)}`;
+        const initSubj = subjects[0] || null;
+        const initSubjId = initSubj ? String(initSubj.id) : '';
+        const matchingExams = (exams || []).filter((ex) => String(ex.subject_id) === initSubjId);
+        const firstExam = matchingExams[0] || null;
+
+        const randomCode = initSubj
+          ? `${initSubj.subject_code}_CA${Math.floor(10 + Math.random() * 90)}`
+          : `EXAM${Math.floor(10 + Math.random() * 90)}`;
         setSessionCode(randomCode);
-        setTitle('');
-        setExamId(exams[0]?.id || '');
+        setSubjectId(initSubjId);
+        setExamMode(firstExam ? 'EXISTING' : 'RANDOM');
+        setExamId(firstExam ? String(firstExam.id) : '');
+        setRandomQuestionCount(40);
+        setTitle(initSubj ? `Ca thi môn ${initSubj.subject_name}` : '');
         setRoom('Phòng thi Trực tuyến 01');
         setExamDate(new Date().toLocaleDateString('vi-VN'));
         setTimeRange('08:00 - 09:30');
-        setDurationMinutes(exams[0]?.duration_minutes || 60);
-
-        setRequireFaceCheck(true);
-        setMaxFaceDistance(0.60);
-        setDetectMultipleFaces(true);
-        setDetectTabSwitch(true);
-        setRequireFullscreen(true);
-        setPreventCopyPaste(true);
-        setMaxViolations(3);
+        setDurationMinutes(firstExam?.duration_minutes || 60);
       }
       setErrorMsg('');
     }
-  }, [isOpen, session, exams]);
+  }, [isOpen, session, subjects, exams]);
 
   if (!isOpen) return null;
+
+  const handleSubjectChange = (newSubjId) => {
+    setSubjectId(newSubjId);
+    const subjObj = (subjects || []).find((s) => String(s.id) === String(newSubjId));
+    const matching = (exams || []).filter((ex) => String(ex.subject_id) === String(newSubjId));
+
+    if (matching.length > 0) {
+      setExamId(String(matching[0].id));
+      if (!isEditing) {
+        setDurationMinutes(matching[0].duration_minutes || 60);
+      }
+    } else {
+      setExamId('');
+      setExamMode('RANDOM');
+    }
+
+    if (!isEditing && subjObj) {
+      setSessionCode(`${subjObj.subject_code}_CA${Math.floor(10 + Math.random() * 90)}`);
+      setTitle(`Ca thi môn ${subjObj.subject_name}`);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -74,8 +107,16 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
       setErrorMsg('Vui lòng nhập mã phòng thi / ca thi.');
       return;
     }
+    if (!subjectId && subjects.length > 0) {
+      setErrorMsg('Vui lòng chọn môn thi.');
+      return;
+    }
     if (!title.trim()) {
       setErrorMsg('Vui lòng nhập tiêu đề ca thi.');
+      return;
+    }
+    if (examMode === 'EXISTING' && !examId) {
+      setErrorMsg('Môn học này chưa có đề thi sẵn. Vui lòng chọn chế độ "Tạo đề ngẫu nhiên từ ngân hàng câu hỏi".');
       return;
     }
 
@@ -83,22 +124,58 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
     setErrorMsg('');
 
     try {
+      let resolvedExamId = examId;
+
+      // Nếu chọn chế độ tạo đề ngẫu nhiên từ ngân hàng câu hỏi của môn đã chọn
+      if (examMode === 'RANDOM') {
+        const numQ = Math.max(5, Math.min(200, Number(randomQuestionCount) || 40));
+        const subjCode = selectedSubject?.subject_code || 'EX';
+        const nextIdx = subjectExams.length + 1;
+        const randomExamCode = `${subjCode}_DE${nextIdx}_RD`;
+        const randomExamTitle = `Đề ${nextIdx} (Ngẫu nhiên ${numQ} câu)`;
+
+        const examRes = await apiRequest('/teacher/exams', {
+          method: 'POST',
+          token,
+          body: {
+            exam_code: randomExamCode,
+            title: randomExamTitle,
+            subject_id: Number(subjectId) || 1,
+            duration_minutes: Number(durationMinutes) || 60,
+            total_questions: numQ,
+            passing_score: 5.0,
+            shuffle_questions: true,
+            shuffle_answers: true,
+            status: 'ACTIVE'
+          }
+        });
+
+        const createdExam = examRes.exam;
+        if (!createdExam?.id) {
+          throw new Error('Không thể khởi tạo đề thi ngẫu nhiên từ ngân hàng câu hỏi.');
+        }
+        resolvedExamId = createdExam.id;
+        if (onExamCreated) {
+          onExamCreated(createdExam);
+        }
+      }
+
       const payload = {
         session_code: sessionCode.trim().toUpperCase(),
         title: title.trim(),
-        exam_id: examId || (exams[0]?.id || 1),
+        exam_id: Number(resolvedExamId) || (exams[0]?.id || 1),
         room: room.trim() || 'Phòng thi Trực tuyến',
         exam_date: examDate,
         time_range: timeRange,
-        duration_minutes: Number(durationMinutes),
-        security_config: {
-          require_face_check: requireFaceCheck,
-          max_face_distance: Number(maxFaceDistance),
-          detect_multiple_faces: detectMultipleFaces,
-          detect_tab_switch: detectTabSwitch,
-          require_fullscreen: requireFullscreen,
-          prevent_copy_paste: preventCopyPaste,
-          max_violations: Number(maxViolations)
+        duration_minutes: Number(durationMinutes) || 60,
+        security_config: session?.security_config || {
+          require_face_check: true,
+          max_face_distance: 0.60,
+          detect_multiple_faces: true,
+          detect_tab_switch: true,
+          require_fullscreen: true,
+          prevent_copy_paste: true,
+          max_violations: 3
         }
       };
 
@@ -137,10 +214,10 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
         <div className="eg-modal-header">
           <div>
             <h3 className="eg-modal-title">
-              {isEditing ? 'Sửa thông tin phòng thi & Cấu hình bảo mật' : 'Tạo phòng thi / Ca thi trực tuyến mới'}
+              {isEditing ? 'Sửa thông tin phòng thi / Ca thi' : 'Tạo phòng thi / Ca thi trực tuyến mới'}
             </h3>
             <p className="eg-modal-subtitle">
-              Thiết lập phòng thi, liên kết bộ đề và cấu hình các biện pháp chống gian lận AI.
+              Chọn môn thi, liên kết bộ đề có sẵn hoặc tạo nhanh đề ngẫu nhiên từ ngân hàng câu hỏi.
             </p>
           </div>
           <button type="button" className="eg-modal-close" onClick={onClose} title="Đóng">✕</button>
@@ -149,10 +226,32 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
         {errorMsg && <div className="eg-modal-alert-error" role="alert">{errorMsg}</div>}
 
         <form onSubmit={handleSubmit} className="eg-modal-form">
-          {/* Section 1: Thông tin phòng thi */}
-          <div className="eg-form-section-title">1. Thông tin phòng thi & Đề thi liên kết</div>
+          <div className="eg-form-section-title" style={{ marginTop: 0 }}>
+            1. Chọn môn thi & Nguồn đề thi
+          </div>
 
           <div className="eg-modal-grid-2">
+            <div className="eg-form-group">
+              <label className="eg-form-label">
+                Môn thi <span className="eg-required">*</span>
+              </label>
+              <select
+                className="eg-select"
+                value={subjectId}
+                onChange={(e) => handleSubjectChange(e.target.value)}
+              >
+                {subjects.length === 0 ? (
+                  <option value={1}>BS6002 — Giải tích</option>
+                ) : (
+                  subjects.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.subject_code} — {s.subject_name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
             <div className="eg-form-group">
               <label className="eg-form-label">
                 Mã ca thi / phòng thi <span className="eg-required">*</span>
@@ -160,40 +259,90 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
               <input
                 type="text"
                 className="eg-input eg-monospace-input"
-                placeholder="VD: EXAM88, IT_WEB_01"
+                placeholder="VD: BS6002_CA1"
                 value={sessionCode}
                 onChange={(e) => setSessionCode(e.target.value.toUpperCase())}
-                autoFocus
               />
             </div>
+          </div>
 
-            <div className="eg-form-group">
-              <label className="eg-form-label">
-                Bộ đề thi gốc liên kết <span className="eg-required">*</span>
-              </label>
-              <select
-                className="eg-select"
-                value={examId}
-                onChange={(e) => {
-                  setExamId(e.target.value);
-                  const sel = exams.find((ex) => String(ex.id) === String(e.target.value));
-                  if (sel) {
-                    if (!title) setTitle(`Ca thi: ${sel.title}`);
-                    if (sel.duration_minutes) setDurationMinutes(sel.duration_minutes);
+          {/* Chọn nguồn đề: Đề có sẵn hoặc Tạo ngẫu nhiên từ ngân hàng câu hỏi */}
+          <div className="eg-form-group">
+            <label className="eg-form-label">Nguồn đề thi cho ca thi</label>
+            <div className="eg-mode-switch">
+              <button
+                type="button"
+                className={`eg-mode-btn ${examMode === 'EXISTING' ? 'is-active' : ''}`}
+                onClick={() => {
+                  setExamMode('EXISTING');
+                  if (!examId && subjectExams.length > 0) {
+                    setExamId(String(subjectExams[0].id));
                   }
                 }}
               >
-                {exams.length === 0 ? (
-                  <option value={1}>Đề thi mẫu mặc định (BS6002)</option>
-                ) : (
-                  exams.map((ex) => (
-                    <option key={ex.id} value={ex.id}>
-                      [{ex.exam_code}] {ex.title} ({ex.duration_minutes || 60}p - {ex.total_questions || 20} câu)
-                    </option>
-                  ))
-                )}
-              </select>
+                Chọn đề có sẵn ({subjectExams.length} đề)
+              </button>
+              <button
+                type="button"
+                className={`eg-mode-btn ${examMode === 'RANDOM' ? 'is-active' : ''}`}
+                onClick={() => setExamMode('RANDOM')}
+              >
+                Tạo đề ngẫu nhiên từ ngân hàng câu hỏi
+              </button>
             </div>
+          </div>
+
+          {examMode === 'EXISTING' ? (
+            <div className="eg-form-group">
+              <label className="eg-form-label">
+                Chọn đề thi của môn {selectedSubject ? selectedSubject.subject_name : ''} <span className="eg-required">*</span>
+              </label>
+              {subjectExams.length === 0 ? (
+                <div className="eg-modal-inline-hint">
+                  Môn học này chưa có đề thi nào trong bộ đề. Hãy chuyển sang mục <strong>"Tạo đề ngẫu nhiên từ ngân hàng câu hỏi"</strong> ở trên.
+                </div>
+              ) : (
+                <select
+                  className="eg-select"
+                  value={examId}
+                  onChange={(e) => {
+                    setExamId(e.target.value);
+                    const sel = subjectExams.find((ex) => String(ex.id) === String(e.target.value));
+                    if (sel && sel.duration_minutes) {
+                      setDurationMinutes(sel.duration_minutes);
+                    }
+                  }}
+                >
+                  {subjectExams.map((ex) => (
+                    <option key={ex.id} value={String(ex.id)}>
+                      {ex.title} ({ex.exam_code}) — {ex.total_questions || 40} câu · {ex.duration_minutes || 60} phút
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : (
+            <div className="eg-modal-random-box">
+              <div className="eg-form-group" style={{ flex: '0 0 150px' }}>
+                <label className="eg-form-label">Số câu hỏi ngẫu nhiên</label>
+                <input
+                  type="number"
+                  min="5"
+                  max="200"
+                  className="eg-input"
+                  value={randomQuestionCount}
+                  onChange={(e) => setRandomQuestionCount(e.target.value)}
+                />
+              </div>
+              <div className="eg-modal-random-desc">
+                Hệ thống sẽ tự động tạo mới 1 đề thi gồm <strong>{randomQuestionCount || 40} câu</strong> lấy ngẫu nhiên từ ngân hàng câu hỏi môn{' '}
+                <strong>{selectedSubject?.subject_name || 'đã chọn'}</strong> (luôn đảo thứ tự câu hỏi và đáp án).
+              </div>
+            </div>
+          )}
+
+          <div className="eg-form-section-title">
+            2. Thông tin lịch thi & Phòng thi
           </div>
 
           <div className="eg-form-group">
@@ -203,7 +352,7 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
             <input
               type="text"
               className="eg-input"
-              placeholder="VD: Kiểm tra Giữa kỳ: An toàn thông tin & Khảo thí AI..."
+              placeholder="VD: Kiểm tra Giữa kỳ môn Giải tích..."
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
@@ -215,7 +364,7 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
               <input
                 type="text"
                 className="eg-input"
-                placeholder="VD: Phòng Máy 302 - Tòa A"
+                placeholder="VD: Phòng thi Trực tuyến 01"
                 value={room}
                 onChange={(e) => setRoom(e.target.value)}
               />
@@ -226,19 +375,19 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
               <input
                 type="text"
                 className="eg-input"
-                placeholder="VD: 15/11/2026"
+                placeholder="VD: 05/12/2026"
                 value={examDate}
                 onChange={(e) => setExamDate(e.target.value)}
               />
             </div>
 
             <div className="eg-form-group">
-              <label className="eg-form-label">Khung giờ & Thời lượng</label>
+              <label className="eg-form-label">Khung giờ & Thời lượng (phút)</label>
               <div className="eg-inline-inputs">
                 <input
                   type="text"
                   className="eg-input"
-                  style={{ width: '65%' }}
+                  style={{ width: '64%' }}
                   placeholder="08:00 - 09:30"
                   value={timeRange}
                   onChange={(e) => setTimeRange(e.target.value)}
@@ -248,116 +397,11 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
                   min="5"
                   max="360"
                   className="eg-input"
-                  style={{ width: '35%' }}
+                  style={{ width: '36%' }}
                   title="Thời lượng làm bài (phút)"
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(e.target.value)}
                 />
-              </div>
-            </div>
-          </div>
-
-          {/* Section 2: Cấu hình bảo mật ca thi & Giám sát AI */}
-          <div className="eg-form-section-title">
-            <span>2. Cấu hình bảo mật ca thi & Giám sát AI (Anti-Cheat)</span>
-            <span className="eg-badge-proctor-active">ExamGuard AI Ready</span>
-          </div>
-
-          <div className="eg-security-settings-box">
-            <div className="eg-sec-grid">
-              <label className="eg-sec-item">
-                <input
-                  type="checkbox"
-                  checked={requireFaceCheck}
-                  onChange={(e) => setRequireFaceCheck(e.target.checked)}
-                />
-                <div className="eg-sec-text">
-                  <strong>Giám sát khuôn mặt AI định kỳ (`require_face_check`)</strong>
-                  <span>Tự động chụp và so khớp vector khuôn mặt (Face Embedding) thời gian thực.</span>
-                </div>
-              </label>
-
-              <label className="eg-sec-item">
-                <input
-                  type="checkbox"
-                  checked={detectMultipleFaces}
-                  onChange={(e) => setDetectMultipleFaces(e.target.checked)}
-                />
-                <div className="eg-sec-text">
-                  <strong>Phát hiện nhiều người trong camera (`MULTIPLE_FACES`)</strong>
-                  <span>Gửi cảnh báo tức thì tới giám thị khi phát hiện người thứ hai trong khung hình.</span>
-                </div>
-              </label>
-
-              <label className="eg-sec-item">
-                <input
-                  type="checkbox"
-                  checked={detectTabSwitch}
-                  onChange={(e) => setDetectTabSwitch(e.target.checked)}
-                />
-                <div className="eg-sec-text">
-                  <strong>Bắt sự kiện chuyển tab / ứng dụng ngoài (`TAB_SWITCH`)</strong>
-                  <span>Ghi nhận cảnh báo khi thí sinh blur tab, thu nhỏ cửa sổ hoặc mở trình duyệt khác.</span>
-                </div>
-              </label>
-
-              <label className="eg-sec-item">
-                <input
-                  type="checkbox"
-                  checked={requireFullscreen}
-                  onChange={(e) => setRequireFullscreen(e.target.checked)}
-                />
-                <div className="eg-sec-text">
-                  <strong>Bắt buộc chế độ toàn màn hình (`FULLSCREEN_LOCK`)</strong>
-                  <span>Yêu cầu bật Fullscreen trước khi bắt đầu bài thi và khóa thoát tự do.</span>
-                </div>
-              </label>
-
-              <label className="eg-sec-item">
-                <input
-                  type="checkbox"
-                  checked={preventCopyPaste}
-                  onChange={(e) => setPreventCopyPaste(e.target.checked)}
-                />
-                <div className="eg-sec-text">
-                  <strong>Chống sao chép và kiểm tra mã (`NO_COPY_PASTE`)</strong>
-                  <span>Khóa chuột phải, vô hiệu hóa phím tắt Ctrl+C, Ctrl+V, F12 (Inspect DevTools).</span>
-                </div>
-              </label>
-            </div>
-
-            <div className="eg-sec-thresholds">
-              <div className="eg-threshold-item">
-                <label className="eg-form-label">
-                  Ngưỡng sai số khuôn mặt (Euclidean Distance): <strong>{maxFaceDistance}</strong>
-                </label>
-                <div className="eg-slider-wrap">
-                  <input
-                    type="range"
-                    min="0.40"
-                    max="0.75"
-                    step="0.05"
-                    value={maxFaceDistance}
-                    onChange={(e) => setMaxFaceDistance(e.target.value)}
-                    className="eg-range-slider"
-                  />
-                  <span className="eg-range-hint">0.40 (Nghiêm ngặt) — 0.60 (Khuyên dùng) — 0.75 (Linh hoạt)</span>
-                </div>
-              </div>
-
-              <div className="eg-threshold-item">
-                <label className="eg-form-label">Số lần vi phạm tối đa trước khi khóa bài:</label>
-                <select
-                  className="eg-select"
-                  value={maxViolations}
-                  onChange={(e) => setMaxViolations(e.target.value)}
-                >
-                  <option value={1}>1 lần (Khóa ngay khi vi phạm)</option>
-                  <option value={2}>2 lần</option>
-                  <option value={3}>3 lần (Chuẩn khảo thí)</option>
-                  <option value={5}>5 lần (Linh hoạt)</option>
-                  <option value={999}>Không giới hạn (Chỉ cảnh báo ghi log)</option>
-                </select>
               </div>
             </div>
           </div>
@@ -367,7 +411,13 @@ export default function SessionModal({ isOpen, session, exams = [], onClose, tok
               Hủy bỏ
             </button>
             <button type="submit" className="eg-btn-submit" disabled={loading}>
-              {loading ? 'Đang lưu...' : isEditing ? 'Cập nhật phòng thi & Bảo mật' : '+ Khởi tạo phòng thi'}
+              {loading
+                ? 'Đang khởi tạo...'
+                : isEditing
+                  ? 'Cập nhật ca thi'
+                  : examMode === 'RANDOM'
+                    ? '+ Tạo đề ngẫu nhiên & Mở ca thi'
+                    : '+ Khởi tạo phòng thi'}
             </button>
           </div>
         </form>

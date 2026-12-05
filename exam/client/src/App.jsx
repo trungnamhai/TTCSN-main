@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import LandingPage from './pages/Landing/LandingPage';
 import RegisterPage from './pages/Auth/RegisterPage';
 import StudentDashboard from './pages/Student/Dashboard';
@@ -11,7 +11,13 @@ import { connectSocket, disconnectSocket } from './services/socket';
 function readSessionData(key) {
   try {
     const data = sessionStorage.getItem(key);
-    return data ? JSON.parse(data) : null;
+    if (!data) return null;
+    const parsed = JSON.parse(data);
+    if (parsed?.token && String(parsed.token).startsWith('sample-jwt-token-')) {
+      sessionStorage.removeItem(key);
+      return null;
+    }
+    return parsed;
   } catch {
     sessionStorage.removeItem(key);
     return null;
@@ -20,11 +26,18 @@ function readSessionData(key) {
 
 export default function App() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [authData, setAuthData] = useState(() => readSessionData('examguard.student'));
   const [teacherData, setTeacherData] = useState(() => readSessionData('examguard.teacher'));
 
   useEffect(() => {
-    const token = teacherData?.token || authData?.token;
+    const isTeacherRoute = location.pathname.startsWith('/teacher');
+    const isStudentRoute = location.pathname.startsWith('/student');
+    const token = isTeacherRoute
+      ? teacherData?.token
+      : isStudentRoute
+        ? authData?.token
+        : (teacherData?.token || authData?.token);
     if (token) {
       connectSocket(token);
     } else {
@@ -32,7 +45,7 @@ export default function App() {
     }
 
     return disconnectSocket;
-  }, [authData?.token, teacherData?.token]);
+  }, [authData?.token, teacherData?.token, location.pathname]);
 
   const handleLoginSuccess = (data) => {
     sessionStorage.setItem('examguard.student', JSON.stringify(data));

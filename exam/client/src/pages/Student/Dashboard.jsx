@@ -167,6 +167,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   };
 
   useEffect(() => {
+    if (activeTab !== 'rules') {
+      stopCameraTest();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
     return () => {
       stopCameraTest();
     };

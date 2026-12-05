@@ -41,11 +41,16 @@ router.patch('/students/:id/toggle-status', teacherController.toggleStudentStatu
 // Duyệt yêu cầu check-in thí sinh vào phòng thi
 router.get('/checkin-requests', teacherController.getCheckinRequests);
 router.post('/checkin-requests/approve-all', teacherController.approveAllCheckinRequests);
+router.delete('/checkin-requests/clear', teacherController.clearCheckinRequests);
 router.post('/checkin-requests/:id/decision', teacherController.decideCheckinRequest);
 
 // Quản lý yêu cầu hỗ trợ kỹ thuật / xin vào lại phòng thi
 router.get('/support-requests', teacherController.getSupportRequests);
+router.delete('/support-requests/clear', teacherController.clearSupportRequests);
 router.post('/support-requests/:id/decision', teacherController.decideSupportRequest);
+
+// Làm sạch nhật ký vi phạm AI
+router.delete('/logs/clear', teacherController.clearProctoringLogs);
 
 // Duyệt cho phép tiếp tục thi lại khi thí sinh gặp sự cố mạng
 router.post('/students/:studentCode/allow-resume', teacherController.allowResumeExam);

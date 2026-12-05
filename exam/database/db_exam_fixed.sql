@@ -146,7 +146,7 @@ ON DUPLICATE KEY UPDATE `role_name` = VALUES(`role_name`);
 
 -- 1 tài khoản Giảng viên duy nhất (mật khẩu: 123456789)
 INSERT INTO `users` (`username`, `password_hash`, `role_id`, `full_name`, `email`)
-SELECT 'ThsPhamTheAnh', '$2b$12$ouZQgX8oIvl/Y271jo7lxO4nC8m5.HfRHmfn9JPC9yXfZKJJVkpFm', r.id, 'ThS. Phạm Thế Anh', 'thphamtheanh@examguard.edu.vn'
+SELECT 'ThsPhamTheAnh', '$2b$10$BRUqTBXGUTAhG9Y7DkEyJ.tDSxwsMCnmVc6bvYDU0HujeJH808Sdq', r.id, 'ThS. Phạm Thế Anh', 'thphamtheanh@examguard.edu.vn'
 FROM `roles` r WHERE r.role_name = 'TEACHER'
 ON DUPLICATE KEY UPDATE `full_name` = VALUES(`full_name`);
 
@@ -209,16 +209,16 @@ INSERT INTO `exams` (`id`, `subject_id`, `exam_code`, `title`, `duration_minutes
 -- 10 CA THI TƯƠNG ỨNG
 -- =========================================================
 INSERT INTO `exam_sessions` (`id`, `exam_id`, `session_code`, `start_time`, `end_time`, `is_active`) VALUES
-  (1, 1, 'BS6002_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (2, 2, 'BS6001_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (3, 3, 'IT6016_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (4, 4, 'BS6027_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (5, 5, 'IT6035_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (6, 6, 'IT6082_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (7, 7, 'IT6066_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (8, 8, 'IT6071_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (9, 9, 'IT6100_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE),
-  (10, 10, 'IT6039_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), TRUE);
+  (1, 1, 'BS6002_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (2, 2, 'BS6001_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (3, 3, 'IT6016_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (4, 4, 'BS6027_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (5, 5, 'IT6035_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (6, 6, 'IT6082_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (7, 7, 'IT6066_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (8, 8, 'IT6071_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (9, 9, 'IT6100_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE),
+  (10, 10, 'IT6039_CA1', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), FALSE);
 
 -- =========================================================
 -- CÂU HỎI & ĐÁP ÁN MẪU CHO CÁC MÔN

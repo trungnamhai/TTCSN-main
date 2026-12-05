@@ -1,10 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../services/api';
 import './DeleteSubjectModal.css';
 
 export default function DeleteSubjectModal({ isOpen, subject, onClose, token, onSubjectDeleted }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (isOpen) setErrorMsg('');
+  }, [isOpen, subject]);
 
   if (!isOpen || !subject) return null;
 
