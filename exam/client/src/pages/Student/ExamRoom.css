@@ -4,7 +4,9 @@
    ========================================================================== */
 
 .eg-exam-page {
-  min-height: 100vh;
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
   background: var(--eg-bg, #eef4fc);
   color: var(--eg-ink, #0b2545);
   font-family: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
@@ -12,41 +14,53 @@
   flex-direction: column;
 }
 
+.eg-exam-page.eg-result-view {
+  height: auto;
+  min-height: 100vh;
+  max-height: none;
+  overflow-y: auto;
+}
+
 /* ==========================================================================
-   1. TOP BAR
+   1. TOP BAR (Gọn gàng, tối ưu chiều cao cho 1 màn hình)
    ========================================================================== */
 .eg-exam-topbar {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 10px 20px;
+  gap: 8px 12px;
+  padding: 7px 16px;
   background: #ffffff;
   border-bottom: 1px solid #e2e8f0;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-  position: sticky;
-  top: 0;
   z-index: 20;
 }
 
 .eg-exam-topbar-left {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+}
+
+.eg-exam-topbar-left .eg-dashboard-eyebrow {
+  font-size: 10px;
+  line-height: 1.2;
 }
 
 .eg-exam-main-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--eg-ink, #0f172a);
-  line-height: 1.3;
+  line-height: 1.25;
 }
 
 .eg-exam-submeta {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--eg-muted, #475569);
+  line-height: 1.25;
 }
 
 .eg-exam-submeta strong {
@@ -56,7 +70,7 @@
 .eg-exam-topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* Timer box */
@@ -64,21 +78,22 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  padding: 4px 12px;
+  padding: 3px 10px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
-  border-radius: 8px;
+  border-radius: 7px;
+  line-height: 1.15;
 }
 
 .eg-timer-lbl {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--eg-muted, #475569);
   font-weight: 600;
 }
 
 .eg-timer-clock {
   font-family: var(--eg-mono, monospace);
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--eg-ink, #0f172a);
 }
@@ -109,13 +124,13 @@
 
 .eg-btn-fullscreen,
 .eg-btn-exit-exam {
-  min-height: 34px;
-  padding: 0 12px;
+  min-height: 30px;
+  padding: 0 10px;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border-radius: 7px;
   background: #ffffff;
   color: var(--eg-ink, #0f172a);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -134,20 +149,34 @@
 }
 
 /* ==========================================================================
-   2. WORKSPACE GRID (2 COLUMNS)
+   2. WORKSPACE GRID (2 COLUMNS — GỌN TRỌN TRONG 1 MÀN HÌNH 100VH)
    ========================================================================== */
 .eg-exam-workspace {
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
   display: grid;
-  grid-template-columns: 1fr 290px;
-  gap: 16px;
-  padding: 16px 20px;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 12px;
+  padding: 10px 16px;
   box-sizing: border-box;
+  max-width: 1380px;
+  width: 100%;
+  margin: 0 auto;
 }
 
-@media (max-width: 992px) {
+@media (max-width: 960px) {
+  .eg-exam-page {
+    height: auto;
+    min-height: 100vh;
+    max-height: none;
+    overflow: visible;
+  }
+
   .eg-exam-workspace {
     grid-template-columns: 1fr;
+    overflow: visible;
+    padding: 10px 12px;
   }
 }
 
@@ -155,17 +184,41 @@
 .eg-exam-question-workspace {
   display: flex;
   flex-direction: column;
-  padding: 20px 24px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 14px 18px;
 }
 
 .eg-question-top-bar {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid #e2e8f0;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+}
+
+.eg-question-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.eg-question-scroll-body::-webkit-scrollbar,
+.eg-question-matrix-grid::-webkit-scrollbar,
+.eg-violations-list-box::-webkit-scrollbar {
+  width: 5px;
+}
+
+.eg-question-scroll-body::-webkit-scrollbar-thumb,
+.eg-question-matrix-grid::-webkit-scrollbar-thumb,
+.eg-violations-list-box::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
 }
 
 .eg-q-badge-wrap {
@@ -175,7 +228,7 @@
 }
 
 .eg-question-number-badge {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--eg-accent, #2563eb);
 }
@@ -186,7 +239,7 @@
   border-radius: 6px;
   background: #ffffff;
   color: var(--eg-muted, #475569);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -201,26 +254,26 @@
 
 .eg-question-body-text {
   font-size: 14.5px;
-  line-height: 1.6;
+  line-height: 1.55;
   font-weight: 500;
   color: var(--eg-ink, #0f172a);
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 /* Options */
 .eg-options-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 20px;
+  gap: 7px;
+  margin-bottom: 10px;
 }
 
 .eg-option-card {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 11px 14px;
+  padding: 9px 12px;
   background: var(--eg-surface, #ffffff);
   border: 1px solid var(--eg-tint-strong, #e2e8f0);
   border-radius: 8px;
@@ -275,24 +328,25 @@
 
 /* Footer nav */
 .eg-question-footer-nav {
-  margin-top: auto;
+  flex-shrink: 0;
+  margin-top: 8px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-top: 14px;
+  padding-top: 10px;
   border-top: 1px solid #e2e8f0;
-  gap: 12px;
+  gap: 10px;
 }
 
 .eg-btn-nav-prev,
 .eg-btn-nav-next {
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 34px;
+  padding: 0 14px;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border-radius: 7px;
   background: #ffffff;
   color: var(--eg-ink, #0f172a);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -335,31 +389,35 @@
 }
 
 /* ==========================================================================
-   3. SIDEBAR WORKSPACE
+   3. SIDEBAR WORKSPACE (GỌN TRONG 100VH, CUỘN NỘI BỘ BẢNG CÂU HỎI NẾU NHIỀU CÂU)
    ========================================================================== */
 .eg-exam-sidebar-workspace {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* AI Proctoring Widget */
 .eg-ai-proctoring-widget {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 20px;
+  gap: 7px;
+  padding: 10px 12px;
 }
 
 .eg-widget-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .eg-live-pulse-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: #16a34a;
   box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.25);
@@ -368,7 +426,7 @@
 
 .eg-widget-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--eg-ink, #0b2545);
 }
@@ -376,16 +434,17 @@
 .eg-watermark-time {
   margin-left: auto;
   font-family: var(--eg-mono, monospace);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--eg-muted, #3f5878);
 }
 
 .eg-live-cam-box {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 16 / 10;
+  max-height: 132px;
   background: #0f172a;
-  border-radius: var(--eg-radius, 2px);
+  border-radius: 6px;
   overflow: hidden;
 }
 
@@ -414,35 +473,41 @@
 
 .eg-cam-overlay-badge {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
   background: rgba(0, 0, 0, 0.65);
   color: #4ade80;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   padding: 2px 6px;
-  border-radius: 2px;
-  letter-spacing: 0.05em;
+  border-radius: 3px;
+  letter-spacing: 0.04em;
 }
 
 .eg-ai-rules-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+}
+
+.eg-ai-rules-tags .eg-mini-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
 }
 
 .eg-face-realtime-status {
-  padding: 8px 12px;
+  padding: 6px 8px;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   color: #166534;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  border-radius: 2px;
+  border-radius: 5px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  line-height: 1.35;
+  gap: 6px;
+  line-height: 1.3;
 }
 
 .eg-face-realtime-status.is-warning {
@@ -474,24 +539,26 @@
 
 .eg-violations-list-box {
   background: var(--eg-danger-tint, #fdecea);
-  padding: 10px;
-  border-radius: 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  max-height: 54px;
+  overflow-y: auto;
 }
 
 .eg-violations-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--eg-danger, #b42318);
 }
 
 .eg-violation-row {
-  font-size: 11.5px;
+  font-size: 11px;
   color: #7f1d1d;
   display: flex;
-  gap: 6px;
+  gap: 5px;
 }
 
 .eg-v-time {
@@ -500,23 +567,27 @@
 
 /* Question Matrix Widget */
 .eg-question-palette-widget {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 8px;
+  padding: 10px 12px;
 }
 
 .eg-palette-header {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .eg-palette-counts {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .eg-count-item.is-done {
@@ -534,19 +605,24 @@
 }
 
 .eg-question-matrix-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
+  gap: 5px;
+  padding-right: 2px;
 }
 
 .eg-matrix-btn {
   position: relative;
-  height: 32px;
+  height: 27px;
   border: 1px solid #e2e8f0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: #f8fafc;
   color: var(--eg-ink, #0f172a);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   display: flex;
@@ -588,13 +664,14 @@
 }
 
 .eg-submit-exam-wrap {
-  margin-top: 8px;
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .eg-btn-submit-big {
   width: 100%;
-  min-height: 38px;
-  font-size: 13.5px;
+  min-height: 34px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1144,18 +1221,18 @@
 
 /* Nút hỗ trợ kỹ thuật trên Topbar */
 .eg-btn-support {
-  min-height: 38px;
-  padding: 0 14px;
+  min-height: 30px;
+  padding: 0 10px;
   border: 1px solid #ea580c;
-  border-radius: var(--eg-radius, 2px);
+  border-radius: 7px;
   background: #fff7ed;
   color: #c2410c;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   transition: all 0.15s ease;
 }
 
@@ -1168,11 +1245,12 @@
 .eg-fs-status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 12px;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
   font-weight: 600;
-  border-radius: 2px;
+  border-radius: 7px;
   border: 1px solid #bbf7d0;
   background: #f0fdf4;
   color: #166534;

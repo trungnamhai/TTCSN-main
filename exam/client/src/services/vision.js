@@ -136,7 +136,7 @@ export function captureDownscaledCanvas(mediaElement, maxDim = 480) {
  * sang tọa độ chuẩn hóa [0..1] để hiển thị chính xác trên màn hình giám sát của giảng viên
  * (tương thích mọi kích thước thẻ camera & modal phóng to).
  */
-function buildNormalizedDetections(rt, phoneVal, frameW, frameH) {
+export function buildNormalizedDetections(rt, phoneVal, frameW, frameH) {
   const safeW = Math.max(1, Number(frameW) || 640);
   const safeH = Math.max(1, Number(frameH) || 480);
   const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));

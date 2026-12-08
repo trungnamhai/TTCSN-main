@@ -89,6 +89,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
   // Live Camera Proctoring state
   const [liveFeeds, setLiveFeeds] = useState({});
+  const [studentTabState, setStudentTabState] = useState({});
   const [showDetectionBoxes, setShowDetectionBoxes] = useState(true);
   const [selectedLiveCamRaw, setSelectedLiveCam] = useState(null);
   const selectedLiveCam = selectedLiveCamRaw
@@ -490,18 +491,74 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       const statusKey = `${data.faceStatus || ''}|${data.violationType || ''}|${data.faceCount || 0}|${data.message || ''}|${detCount}`;
       const prevMeta = liveMetaSyncRef.current[code];
 
-      // Chỉ cập nhật React state khi có thí sinh mới, trạng thái AI thay đổi, hoặc định kỳ ~650ms (đồng bộ FPS & khung overlay)
-      if (!prevMeta || prevMeta.statusKey !== statusKey || now - prevMeta.lastSyncAt >= 650) {
+      // Chỉ cập nhật React state khi có thí sinh mới, trạng thái AI thay đổi, hoặc định kỳ ~220ms (khớp nhịp bám tọa độ khung AI)
+      if (!prevMeta || prevMeta.statusKey !== statusKey || now - prevMeta.lastSyncAt >= 220) {
         liveMetaSyncRef.current[code] = { lastSyncAt: now, statusKey };
-        setLiveFeeds((prev) => ({
+        setLiveFeeds((prev) => {
+          const prevFeed = prev[code];
+          const mergedTabCount = Math.max(
+            Number(data.tabSwitchCount || 0),
+            Number(prevFeed?.tabSwitchCount || 0)
+          );
+          return {
+            ...prev,
+            [code]: {
+              ...data,
+              isAway: Boolean(data.isAway),
+              tabSwitchCount: mergedTabCount,
+              liveFrame: liveFrameUrlsRef.current[code] || prevFeed?.liveFrame || null,
+              lastSeen: now
+            }
+          };
+        });
+      }
+    };
+
+    const handleTabPresence = (data = {}) => {
+      const code = data.studentCode;
+      if (!code) return;
+      const now = Date.now();
+      const isAway = Boolean(data.isAway);
+      const nextCount = Number(data.tabSwitchCount || 0);
+
+      setStudentTabState((prev) => {
+        const cur = prev[code] || {};
+        return {
           ...prev,
           [code]: {
-            ...data,
-            liveFrame: liveFrameUrlsRef.current[code] || prev[code]?.liveFrame || null,
+            isAway,
+            tabSwitchCount: Math.max(nextCount, Number(cur.tabSwitchCount || 0)),
+            awaySince: isAway ? (cur.awaySince || now) : null
+          }
+        };
+      });
+
+      setLiveFeeds((prev) => {
+        const existing = prev[code];
+        const mergedCount = Math.max(nextCount, Number(existing?.tabSwitchCount || 0));
+        if (!existing && !isAway) return prev;
+        return {
+          ...prev,
+          [code]: {
+            ...(existing || {
+              studentCode: code,
+              fullName: data.fullName || code,
+              sessionCode: data.sessionCode || 'EXAM88',
+              liveFrame: liveFrameUrlsRef.current[code] || null,
+              detections: [],
+              fps: 0
+            }),
+            isAway,
+            tabSwitchCount: mergedCount,
+            faceStatus: isAway ? 'VIOLATION' : (existing?.violationType === 'TAB_SWITCH' ? 'OK' : (existing?.faceStatus || 'OK')),
+            violationType: isAway ? 'TAB_SWITCH' : (existing?.violationType === 'TAB_SWITCH' ? null : (existing?.violationType || null)),
+            message: isAway
+              ? `Đang không có mặt tại phòng thi (Thoát tab lần thứ ${mergedCount})`
+              : (existing?.message || 'Thí sinh đã quay lại phòng thi'),
             lastSeen: now
           }
-        }));
-      }
+        };
+      });
     };
 
     const handleCameraStopped = ({ studentCode } = {}) => {
@@ -512,6 +569,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       }
       delete liveFrameUrlsRef.current[studentCode];
       delete liveMetaSyncRef.current[studentCode];
+      setStudentTabState((prev) => {
+        if (!prev[studentCode]) return prev;
+        return {
+          ...prev,
+          [studentCode]: { ...prev[studentCode], isAway: false, awaySince: null }
+        };
+      });
       setLiveFeeds((prev) => {
         if (!prev[studentCode]) return prev;
         const next = { ...prev };
@@ -522,6 +586,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     };
 
     socket.on('proctoring:live_heartbeat', handleHeartbeat);
+    socket.on('proctoring:tab_presence', handleTabPresence);
     socket.on('proctoring:camera_stopped', handleCameraStopped);
 
     const handleNewCheckin = (newReq) => {
@@ -554,6 +619,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         )
       }));
       if (!isOnline && username) {
+        setStudentTabState((prev) => {
+          if (!prev[username]) return prev;
+          return {
+            ...prev,
+            [username]: { ...prev[username], isAway: false, awaySince: null }
+          };
+        });
         setLiveFeeds((prev) => {
           if (!prev[username]) return prev;
           const next = { ...prev };
@@ -573,14 +645,15 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     socket.on('teacher:support_cleared', handleSupportCleared);
     socket.on('teacher:logs_cleared', handleLogsCleared);
 
-    // Tự động gỡ bỏ cửa sổ camera nếu mất tín hiệu quá 6 giây (thí sinh đã offline/thoát phòng thi)
+    // Tự động gỡ bỏ cửa sổ camera nếu mất tín hiệu quá 6 giây (trừ trường hợp thí sinh đang rời sang tab khác và vẫn còn online)
     const staleSweepInterval = setInterval(() => {
       const now = Date.now();
       setLiveFeeds((prev) => {
         let changed = false;
         const next = {};
         for (const [code, feed] of Object.entries(prev)) {
-          if (now - (feed.lastSeen || 0) <= 6000) {
+          const maxIdleMs = feed.isAway ? 15 * 60 * 1000 : 6000;
+          if (now - (feed.lastSeen || 0) <= maxIdleMs) {
             next[code] = feed;
           } else {
             changed = true;
@@ -600,6 +673,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       liveFrameUrlsRef.current = {};
       socket.off('proctoring:violation_alert');
       socket.off('proctoring:live_heartbeat', handleHeartbeat);
+      socket.off('proctoring:tab_presence', handleTabPresence);
       socket.off('proctoring:camera_stopped', handleCameraStopped);
       socket.off('teacher:new_checkin_request', handleNewCheckin);
       socket.off('teacher:new_support_request', handleNewSupport);
@@ -1373,7 +1447,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
             ) : (
             <div className="eg-live-cam-grid">
               {Object.values(liveFeeds).map((feed) => {
-                const isViolation = feed.faceStatus === 'VIOLATION' || Boolean(feed.violationType);
+                const tabInfo = studentTabState[feed.studentCode] || {};
+                const isAway = Boolean(feed.isAway || tabInfo.isAway);
+                const tabSwitchCount = Math.max(
+                  Number(feed.tabSwitchCount || 0),
+                  Number(tabInfo.tabSwitchCount || 0)
+                );
+                const isViolation = isAway || feed.faceStatus === 'VIOLATION' || Boolean(feed.violationType);
                 const hasMismatch = feed.violationType === 'FACE_MISMATCH';
                 const hasMulti = feed.violationType === 'MULTIPLE_FACES';
                 const hasNoFace = feed.violationType === 'NO_FACE';
@@ -1381,7 +1461,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 return (
                   <div
                     key={feed.studentCode}
-                    className={`eg-live-cam-card ${isViolation ? 'has-violation' : ''}`}
+                    className={`eg-live-cam-card ${isViolation ? 'has-violation' : ''} ${isAway ? 'is-tab-away' : ''}`}
                     onClick={() => setSelectedLiveCam(feed)}
                   >
                     <div className="eg-cam-card-media">
@@ -1403,7 +1483,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                             frameHeight={feed.frameHeight || 480}
                             objectFit="cover"
                             compact={true}
-                            enabled={showDetectionBoxes}
+                            enabled={showDetectionBoxes && !isAway}
                           />
                         </>
                       ) : (
@@ -1416,18 +1496,36 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                         </div>
                       )}
 
+                      {isAway && (
+                        <div className="eg-cam-away-veil">
+                          <div className="eg-cam-away-title">ĐANG KHÔNG CÓ MẶT TẠI PHÒNG THI</div>
+                          <div className="eg-cam-away-sub">
+                            Thí sinh đã chuyển tab khác / thu nhỏ trình duyệt ({tabSwitchCount} lần)
+                          </div>
+                        </div>
+                      )}
+
                       <div className="eg-cam-top-badges">
                         <span className="eg-live-badge-red" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                           <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#fff', animation: 'pulse 1.2s infinite' }} />
-                          LIVE STREAM · {feed.fps || 6} FPS
+                          {isAway ? 'KHÔNG CÓ MẶT' : `LIVE STREAM · ${feed.fps || 15} FPS`}
                         </span>
-                        {feed.sessionCode && (
-                          <span className="eg-session-tag-badge">{feed.sessionCode}</span>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          {tabSwitchCount > 0 && (
+                            <span className="eg-tab-count-badge" title="Số lần chuyển tab / thu nhỏ cửa sổ">
+                              Thoát tab: {tabSwitchCount}
+                            </span>
+                          )}
+                          {feed.sessionCode && (
+                            <span className="eg-session-tag-badge">{feed.sessionCode}</span>
+                          )}
+                        </div>
                       </div>
 
                       <div className={`eg-cam-ai-overlay ${isViolation ? 'is-alert' : 'is-ok'}`}>
-                        {hasMismatch ? (
+                        {isAway ? (
+                          <span>Đang không có mặt tại phòng thi · Thoát tab: {tabSwitchCount} lần</span>
+                        ) : hasMismatch ? (
                           <span>Khuôn mặt không phù hợp (Nghi thi hộ)</span>
                         ) : hasMulti ? (
                           <span>Phát hiện nhiều người ({feed.faceCount || 2})</span>
@@ -1440,7 +1538,9 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                         ) : feed.violationType === 'MATERIAL_DETECTED' ? (
                           <span>Phát hiện tài liệu / sách (AI)</span>
                         ) : (
-                          <span>Khuôn mặt hợp lệ · 1 thí sinh</span>
+                          <span>
+                            Khuôn mặt hợp lệ · 1 thí sinh{tabSwitchCount > 0 ? ` · Thoát tab: ${tabSwitchCount}` : ''}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -1603,10 +1703,20 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                           <td><strong>{student.full_name}</strong></td>
                           <td>{student.email || '—'}</td>
                           <td>
-                            <span className={`eg-dashboard-presence ${student.is_online ? 'is-online' : ''}`}>
-                              <span className="eg-dashboard-presence-dot" />
-                              {student.is_online ? 'Online' : 'Offline'}
-                            </span>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                              <span className={`eg-dashboard-presence ${student.is_online ? 'is-online' : ''}`}>
+                                <span className="eg-dashboard-presence-dot" />
+                                {student.is_online ? 'Online' : 'Offline'}
+                              </span>
+                              {studentTabState[student.student_code]?.isAway && (
+                                <span className="eg-roster-away-badge">Không có mặt tại phòng thi</span>
+                              )}
+                              {Number(studentTabState[student.student_code]?.tabSwitchCount || 0) > 0 && (
+                                <span className="eg-roster-tab-badge">
+                                  Thoát tab: {studentTabState[student.student_code].tabSwitchCount} lần
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td>
                             {student.session_code || 'Chưa có lượt thi'}
@@ -1695,17 +1805,33 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                           </div>
 
                           <div className="eg-vlog-student-badges">
-                            <span
-                              className={`eg-status-tag ${
-                                item.exam_state === 'EXAMINING'
-                                  ? 'is-open'
-                                  : item.exam_state === 'SUBMITTED'
-                                    ? 'is-upcoming'
-                                    : 'is-completed'
-                              }`}
-                            >
-                              {item.exam_state_label}
-                            </span>
+                            {(() => {
+                              const tabSt = studentTabState[item.student_code] || {};
+                              const tabLogCount = item.violations.filter((v) => v.violation_type === 'TAB_SWITCH').length;
+                              const totalTabSwitches = Math.max(Number(tabSt.tabSwitchCount || 0), tabLogCount);
+                              return (
+                                <>
+                                  {tabSt.isAway ? (
+                                    <span className="eg-status-tag is-away-room">Không có mặt tại phòng thi</span>
+                                  ) : (
+                                    <span
+                                      className={`eg-status-tag ${
+                                        item.exam_state === 'EXAMINING'
+                                          ? 'is-open'
+                                          : item.exam_state === 'SUBMITTED'
+                                            ? 'is-upcoming'
+                                            : 'is-completed'
+                                      }`}
+                                    >
+                                      {item.exam_state_label}
+                                    </span>
+                                  )}
+                                  {totalTabSwitches > 0 && (
+                                    <span className="eg-vlog-tab-pill">Thoát tab: {totalTabSwitches}</span>
+                                  )}
+                                </>
+                              );
+                            })()}
                             <span className={`eg-vlog-count-pill ${count > 0 ? 'is-alert' : ''}`}>
                               {count} vi phạm
                             </span>
@@ -3394,9 +3520,11 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 </button>
               </div>
 
-              <div className={`eg-dashboard-alert-banner ${selectedLiveCam.violationType ? 'is-error' : 'is-success'}`} style={{ margin: 0 }}>
+              <div className={`eg-dashboard-alert-banner ${(selectedLiveCam.isAway || selectedLiveCam.violationType) ? 'is-error' : 'is-success'}`} style={{ margin: 0 }}>
                 <span>
-                  {selectedLiveCam.violationType === 'FACE_MISMATCH'
+                  {selectedLiveCam.isAway
+                    ? `Cảnh báo: Thí sinh ĐANG KHÔNG CÓ MẶT TẠI PHÒNG THI (đã chuyển tab / thu nhỏ cửa sổ ${Math.max(Number(selectedLiveCam.tabSwitchCount || 0), Number(studentTabState[selectedLiveCam.studentCode]?.tabSwitchCount || 0))} lần)`
+                    : selectedLiveCam.violationType === 'FACE_MISMATCH'
                     ? 'Cảnh báo: Phát hiện khuôn mặt không phù hợp với thí sinh đã check-in ban đầu (Nghi vấn thi hộ)'
                     : selectedLiveCam.violationType === 'MULTIPLE_FACES'
                     ? 'Cảnh báo: Phát hiện nhiều người trong phòng thi cùng xuất hiện trước camera'
@@ -3436,7 +3564,18 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   <span>Mã sinh viên:</span> <strong>{selectedLiveCam.studentCode}</strong>
                 </div>
                 <div className="eg-confirm-stat-line">
-                  <span>Trạng thái kết nối:</span> <strong style={{ color: '#16a34a' }}>Đang phát trực tiếp</strong>
+                  <span>Trạng thái phòng thi:</span>{' '}
+                  {selectedLiveCam.isAway ? (
+                    <strong style={{ color: '#dc2626' }}>Đang không có mặt tại phòng thi</strong>
+                  ) : (
+                    <strong style={{ color: '#16a34a' }}>Đang có mặt trong phòng thi</strong>
+                  )}
+                </div>
+                <div className="eg-confirm-stat-line">
+                  <span>Số lần thoát tab:</span>{' '}
+                  <strong style={{ color: Math.max(Number(selectedLiveCam.tabSwitchCount || 0), Number(studentTabState[selectedLiveCam.studentCode]?.tabSwitchCount || 0)) > 0 ? '#d97706' : '#0f172a' }}>
+                    {Math.max(Number(selectedLiveCam.tabSwitchCount || 0), Number(studentTabState[selectedLiveCam.studentCode]?.tabSwitchCount || 0))} lần
+                  </strong>
                 </div>
               </div>
             </div>

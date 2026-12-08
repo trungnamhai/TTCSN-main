@@ -73,6 +73,18 @@ module.exports = function setupProctoringSocket(io) {
       });
     });
 
+    socket.on('student:tab_presence', (payload = {}) => {
+      if (user.role_name !== 'STUDENT') return;
+      io.to('TEACHERS').emit('proctoring:tab_presence', {
+        ...payload,
+        studentCode: user.username,
+        fullName: user.full_name || payload?.fullName || user.username,
+        isAway: Boolean(payload.isAway),
+        tabSwitchCount: Number(payload.tabSwitchCount || 0),
+        timestamp: new Date().toISOString()
+      });
+    });
+
     socket.on('student:send_support_request', (payload) => {
       if (user.role_name !== 'STUDENT') return;
       io.to('TEACHERS').emit('teacher:new_support_request', {

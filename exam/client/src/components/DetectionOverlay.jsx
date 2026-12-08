@@ -165,6 +165,7 @@ export default function DetectionOverlay({
   frameHeight = 480,
   objectFit = 'cover',
   compact = true,
+  mirrored = false,
   enabled = true
 }) {
   const canvasRef = useRef(null);
@@ -226,11 +227,12 @@ export default function DetectionOverlay({
         );
 
         currentBoxesRef.current.forEach((b) => {
+          const normX = mirrored ? Math.max(0, 1 - b.x - b.w) : b.x;
           drawDetectionBox(
             ctx,
             {
               ...b,
-              x: offsetX + b.x * renderedW,
+              x: offsetX + normX * renderedW,
               y: offsetY + b.y * renderedH,
               w: b.w * renderedW,
               h: b.h * renderedH
@@ -316,7 +318,7 @@ export default function DetectionOverlay({
         rafRef.current = null;
       }
     };
-  }, [detections, frameWidth, frameHeight, objectFit, compact, enabled]);
+  }, [detections, frameWidth, frameHeight, objectFit, compact, mirrored, enabled]);
 
   if (!enabled) return null;
 

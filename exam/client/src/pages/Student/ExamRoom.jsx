@@ -2,8 +2,20 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { apiRequest } from '../../services/api';
 import { socket } from '../../services/socket';
 import { useAntiCheat } from '../../hooks/useAntiCheat';
-import { analyzeRealFrame, captureFrameFromVideo, captureLiveFrameBuffer } from '../../services/vision';
-import { loadStudentProfileDescriptors } from '../../services/faceRecognition';
+import { captureFrameFromVideo, captureLiveThumbnail, captureLiveFrameBuffer, buildNormalizedDetections } from '../../services/vision';
+import {
+  loadFaceModels,
+  loadStudentProfileDescriptors,
+  verifyVideoFrameRealtime,
+  trackFaceBoxesFast,
+  createFaceStabilityTracker
+} from '../../services/faceRecognition';
+import {
+  loadObjectDetectionModel,
+  detectPhonesInFrame,
+  createPhoneStabilityTracker
+} from '../../services/objectDetection';
+import DetectionOverlay from '../../components/DetectionOverlay';
 import './ExamRoom.css';
 
 export default function ExamRoom({ authData, onExit, onLogout }) {
@@ -40,6 +52,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [liveDetections, setLiveDetections] = useState([]);
+  const [videoDims, setVideoDims] = useState({ w: 640, h: 480 });
   const [currentTimeStr, setCurrentTimeStr] = useState(new Date().toLocaleTimeString('vi-VN'));
 
   const student = authData?.student || authData?.user || {};
@@ -70,13 +84,13 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
         let stream = null;
         try {
-          // Dùng 640x480 @ 24fps để AI giám sát & truyền luồng về giảng viên mượt, không gây lag khi làm bài
+          // Dùng 640x480 @ 30fps để hiển thị mượt mà, tối ưu CPU/GPU cho AI giám sát & truyền luồng giảng viên
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
               width: { ideal: 640, max: 1280 },
               height: { ideal: 480, max: 720 },
-              frameRate: { ideal: 24, max: 30 }
+              frameRate: { ideal: 30, max: 30 }
             },
             audio: false
           });
@@ -103,6 +117,9 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
           video.playsInline = true;
           video.srcObject = stream;
           video.onloadedmetadata = () => {
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              setVideoDims({ w: video.videoWidth, h: video.videoHeight });
+            }
             video.play().catch(() => {});
           };
           video.play().catch(() => {});
@@ -291,16 +308,18 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       };
       setViolations((prev) => [item, ...prev]);
 
-      // Khi thoát tab / mất tiêu điểm / thoát toàn màn hình thì KHÔNG chụp lại ảnh
+      // Khi thoát tab thì KHÔNG chụp lại ảnh camera (trình duyệt đang ở nền); các vi phạm camera luôn chụp ảnh bằng chứng
       const skipSnapshotTypes = new Set(['TAB_SWITCH', 'WINDOW_BLUR', 'FULLSCREEN_EXIT']);
       let evidenceImageBase64 = null;
       if (!skipSnapshotTypes.has(violationType)) {
         try {
           if (videoRef.current && videoRef.current.readyState >= 2) {
-            evidenceImageBase64 = captureFrameFromVideo(videoRef.current, 640, 0.78);
+            evidenceImageBase64 =
+              captureFrameFromVideo(videoRef.current, 640, 0.8) ||
+              captureLiveThumbnail(videoRef.current, 640, 0.78);
           }
-        } catch {
-          // ignore capture error
+        } catch (captureErr) {
+          console.warn('Không thể chụp ảnh bằng chứng vi phạm:', captureErr?.message || captureErr);
         }
       }
 
@@ -327,11 +346,31 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
   const [securityAlert, setSecurityAlert] = useState(null);
   const examActive = !submitResult && !loading && !forceTerminatedData;
+  const tabPresenceRef = useRef({ isAway: false, tabSwitchCount: 0 });
 
-  const { isFullscreen, enterFullscreen } = useAntiCheat({
+  const handleTabPresenceChange = useCallback(
+    ({ isAway, tabSwitchCount }) => {
+      tabPresenceRef.current = {
+        isAway: Boolean(isAway),
+        tabSwitchCount: Number(tabSwitchCount || 0)
+      };
+      socket.emit('student:tab_presence', {
+        studentCode: student.username || student.studentCode || 'SV2026001',
+        fullName: student.full_name || student.fullName || student.username || 'Thí sinh',
+        sessionCode: session.session_code || 'EXAM88',
+        isAway: Boolean(isAway),
+        tabSwitchCount: Number(tabSwitchCount || 0),
+        sentAt: Date.now()
+      });
+    },
+    [student.username, student.studentCode, student.full_name, student.fullName, session.session_code]
+  );
+
+  const { isFullscreen, tabSwitchCount, enterFullscreen } = useAntiCheat({
     enabled: examActive,
     onViolation: handleViolation,
-    onSecurityAlert: (alertObj) => setSecurityAlert(alertObj)
+    onSecurityAlert: (alertObj) => setSecurityAlert(alertObj),
+    onTabPresenceChange: handleTabPresenceChange
   });
 
   // 1. Phân tích AI sinh trắc học & chống thi hộ
@@ -342,6 +381,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   const [faceStatus, setFaceStatus] = useState('Đang quét khuôn mặt AI...');
   const refSigRef = useRef(null);
   const profileLoadedRef = useRef(false);
+  const faceTrackerRef = useRef(createFaceStabilityTracker());
+  const phoneTrackerRef = useRef(createPhoneStabilityTracker());
   const latestAiResultRef = useRef({
     status: 'OK',
     violationType: null,
@@ -407,109 +448,228 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
     let isMounted = true;
     let timerId = null;
+    let step = 0;
+    let lastSmoothFace = null;
+    let lastSmoothPhone = null;
 
-    const runAiStep = async () => {
+    faceTrackerRef.current.reset();
+    phoneTrackerRef.current.reset();
+
+    // Nạp sẵn mô hình AI theo thứ tự (FaceAPI -> Object Detection) để không gây khựng luồng video
+    (async () => {
+      try {
+        await loadFaceModels();
+      } catch {
+        // ignore
+      }
+      await new Promise((r) => setTimeout(r, 200));
       if (!isMounted) return;
-      if (videoRef.current && videoRef.current.readyState >= 2) {
-        try {
-          const refSig = getReferenceSignature();
-          // Chờ tải xong vector hồ sơ gốc từ DB trước khi chạy đối chiếu khuôn mặt
-          if (!refSig && !profileLoadedRef.current) {
-            if (isMounted) timerId = setTimeout(runAiStep, 300);
-            return;
+      try {
+        await loadObjectDetectionModel();
+      } catch {
+        // ignore
+      }
+    })();
+
+    const normalizeRefList = (sig) => {
+      if (!Array.isArray(sig)) return [];
+      if (Array.isArray(sig[0])) return sig;
+      return sig.length === 128 ? [sig] : [];
+    };
+
+    const syncAiState = (vw, vh, countStreak = false) => {
+      const detections = buildNormalizedDetections(lastSmoothFace, lastSmoothPhone, vw, vh);
+      setLiveDetections(detections);
+
+      let status = 'OK';
+      let violationType = null;
+      let faceCount = lastSmoothFace?.faceCount ?? 1;
+      let message = lastSmoothFace?.message || 'Khuôn mặt hợp lệ (Đúng thí sinh)';
+
+      if (lastSmoothPhone?.phoneDetected) {
+        status = 'VIOLATION';
+        violationType = 'PHONE_DETECTED';
+        message = lastSmoothPhone.message;
+      } else if (lastSmoothFace?.status === 'no_face') {
+        status = 'VIOLATION';
+        violationType = 'NO_FACE';
+        faceCount = 0;
+        message = lastSmoothFace.message;
+      } else if (lastSmoothFace?.status === 'multiple_faces') {
+        status = 'VIOLATION';
+        violationType = 'MULTIPLE_FACES';
+        message = lastSmoothFace.message;
+      } else if (lastSmoothFace?.status === 'turned_away') {
+        status = 'VIOLATION';
+        violationType = 'LOOKING_AWAY';
+        message = lastSmoothFace.message;
+      } else if (lastSmoothFace?.status === 'mismatch') {
+        status = 'VIOLATION';
+        violationType = 'FACE_MISMATCH';
+        message = lastSmoothFace.message;
+      }
+
+      latestAiResultRef.current = {
+        status,
+        violationType,
+        faceCount,
+        detections,
+        frameWidth: vw,
+        frameHeight: vh,
+        message
+      };
+
+      const now = Date.now();
+      if (status === 'VIOLATION') {
+        const vType = violationType;
+        if (vType === 'NO_FACE') {
+          violationStreakRef.current = { type: null, count: 0, startAt: 0 };
+          if (!noFaceStartRef.current) {
+            noFaceStartRef.current = now;
           }
-          const analysis = await analyzeRealFrame(videoRef.current, refSig);
-          if (!isMounted) return;
-
-          latestAiResultRef.current = analysis;
-
-          if (analysis.status === 'VIOLATION') {
-            const vType = analysis.violationType;
-            const now = Date.now();
-
-            if (vType === 'NO_FACE') {
-              violationStreakRef.current = { type: null, count: 0, startAt: 0 };
-              // Chỉ cảnh báo vi phạm khi thí sinh vắng mặt trong khung hình quá 10 giây
-              if (!noFaceStartRef.current) {
-                noFaceStartRef.current = now;
-              }
-              const absentSec = Math.floor((now - noFaceStartRef.current) / 1000);
-              if (absentSec < 10) {
-                setFaceStatus(`Chưa phát hiện khuôn mặt (${absentSec}s/10s) — Vui lòng quay lại khung hình!`);
-              } else {
-                const msg = `Cảnh báo vi phạm: Thí sinh vắng mặt khỏi khung hình quá 10 giây (${absentSec}s)!`;
-                setFaceStatus(msg);
-                if (now - lastNoFaceAlertRef.current >= 20000) {
-                  lastNoFaceAlertRef.current = now;
-                  handleViolation('NO_FACE', msg);
-                  setSecurityAlert({
-                    type: 'NO_FACE',
-                    message: msg,
-                    time: new Date().toLocaleTimeString('vi-VN')
-                  });
-                }
-              }
+          const absentSec = Math.floor((now - noFaceStartRef.current) / 1000);
+          if (absentSec < 10) {
+            setFaceStatus(`Chưa phát hiện khuôn mặt (${absentSec}s/10s) — Vui lòng quay lại khung hình!`);
+          } else {
+            const msg = `Cảnh báo vi phạm: Thí sinh vắng mặt khỏi khung hình quá 10 giây (${absentSec}s)!`;
+            setFaceStatus(msg);
+            if (now - lastNoFaceAlertRef.current >= 20000) {
+              lastNoFaceAlertRef.current = now;
+              handleViolation('NO_FACE', msg);
+              setSecurityAlert({
+                type: 'NO_FACE',
+                message: msg,
+                time: new Date().toLocaleTimeString('vi-VN')
+              });
+            }
+          }
+        } else {
+          noFaceStartRef.current = null;
+          if (countStreak) {
+            if (violationStreakRef.current.type === vType) {
+              violationStreakRef.current.count += 1;
             } else {
-              noFaceStartRef.current = null;
+              violationStreakRef.current = { type: vType, count: 1, startAt: now };
+            }
+          } else if (violationStreakRef.current.type !== vType) {
+            violationStreakRef.current = { type: vType, count: 1, startAt: now };
+          }
 
-              // Đếm chuỗi khung hình vi phạm liên tiếp để tránh báo giả do nháy 1 khung hình
-              if (violationStreakRef.current.type === vType) {
-                violationStreakRef.current.count += 1;
-              } else {
-                violationStreakRef.current = { type: vType, count: 1, startAt: now };
-              }
+          const elapsedMs = now - violationStreakRef.current.startAt;
+          const lastLoggedAt = lastViolationByTypeRef.current[vType] || 0;
 
-              const elapsedMs = now - violationStreakRef.current.startAt;
-              const lastLoggedAt = lastViolationByTypeRef.current[vType] || 0;
-
-              if (vType === 'LOOKING_AWAY') {
-                // Chỉ ghi nhận vi phạm khi quay mặt liên tục >= 3.5 giây, và giãn cách 20 giây giữa các lần báo
-                const awaySec = (elapsedMs / 1000).toFixed(1);
-                if (elapsedMs < 3500) {
-                  setFaceStatus(`Đang quay mặt khỏi màn hình (${awaySec}s/3.5s) — Vui lòng nhìn thẳng vào camera!`);
-                } else {
-                  setFaceStatus(analysis.message);
-                  if (now - lastLoggedAt >= 20000) {
-                    lastViolationByTypeRef.current[vType] = now;
-                    handleViolation('LOOKING_AWAY', analysis.message);
-                  }
-                }
-              } else {
-                // FACE_MISMATCH / MULTIPLE_FACES / PHONE_DETECTED: xác nhận sau 2 khung hình liên tiếp, giãn cách 15 giây
-                setFaceStatus(analysis.message);
-                const confirmed = violationStreakRef.current.count >= 2;
-                if (confirmed && now - lastLoggedAt >= 15000) {
-                  lastViolationByTypeRef.current[vType] = now;
-                  handleViolation(vType, analysis.message);
-                  if (
-                    vType === 'FACE_MISMATCH' ||
-                    vType === 'MULTIPLE_FACES' ||
-                    vType === 'PHONE_DETECTED'
-                  ) {
-                    setSecurityAlert({
-                      type: vType,
-                      message: analysis.message,
-                      time: new Date().toLocaleTimeString('vi-VN')
-                    });
-                  }
-                }
+          if (vType === 'LOOKING_AWAY') {
+            const awaySec = (elapsedMs / 1000).toFixed(1);
+            if (elapsedMs < 3500) {
+              setFaceStatus(`Đang quay mặt khỏi màn hình (${awaySec}s/3.5s) — Vui lòng nhìn thẳng vào camera!`);
+            } else {
+              setFaceStatus(message);
+              if (now - lastLoggedAt >= 20000) {
+                lastViolationByTypeRef.current[vType] = now;
+                handleViolation('LOOKING_AWAY', message);
               }
             }
           } else {
-            noFaceStartRef.current = null;
-            violationStreakRef.current = { type: null, count: 0, startAt: 0 };
-            setFaceStatus(analysis.message || 'Khuôn mặt hợp lệ (Đúng thí sinh)');
+            setFaceStatus(message);
+            const confirmed = violationStreakRef.current.count >= 2;
+            if (confirmed && now - lastLoggedAt >= 15000) {
+              lastViolationByTypeRef.current[vType] = now;
+              handleViolation(vType, message);
+              if (
+                vType === 'FACE_MISMATCH' ||
+                vType === 'MULTIPLE_FACES' ||
+                vType === 'PHONE_DETECTED'
+              ) {
+                setSecurityAlert({
+                  type: vType,
+                  message,
+                  time: new Date().toLocaleTimeString('vi-VN')
+                });
+              }
+            }
           }
-        } catch (err) {
-          console.warn('Lỗi phân tích AI camera:', err);
         }
-      }
-      if (isMounted) {
-        timerId = setTimeout(runAiStep, 750);
+      } else {
+        noFaceStartRef.current = null;
+        violationStreakRef.current = { type: null, count: 0, startAt: 0 };
+        setFaceStatus(message || 'Khuôn mặt hợp lệ (Đúng thí sinh)');
       }
     };
 
-    timerId = setTimeout(runAiStep, 600);
+    const runAiStep = async () => {
+      if (!isMounted) return;
+      const video = videoRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && !document.hidden) {
+        try {
+          const refSig = getReferenceSignature();
+          if (!refSig && !profileLoadedRef.current) {
+            if (isMounted) timerId = setTimeout(runAiStep, 260);
+            return;
+          }
+
+          const vw = video.videoWidth || 640;
+          const vh = video.videoHeight || 480;
+          const phase = step % 3;
+
+          if (phase === 0) {
+            // Nhịp 0: Đối chiếu khuôn mặt 128-D + bộ làm mượt 3 khung hình (chuẩn xác, không báo giả)
+            const refList = normalizeRefList(refSig);
+            const rawFace = await verifyVideoFrameRealtime(video, refList, {
+              alwaysExtractDescriptor: refList.length === 0
+            });
+            if (!isMounted) return;
+            if (rawFace) {
+              lastSmoothFace = faceTrackerRef.current.evaluate(rawFace);
+              syncAiState(vw, vh, true);
+            }
+          } else if (phase === 1) {
+            // Nhịp 1: Bám tọa độ khung mặt siêu nhanh (~10ms) giúp khung theo chuyển động đầu cực mượt
+            const fast = await trackFaceBoxesFast(video);
+            if (!isMounted) return;
+            if (fast) {
+              if (fast.faceCount === 0) {
+                lastSmoothFace = faceTrackerRef.current.evaluate({
+                  status: 'no_face',
+                  faceCount: 0,
+                  boxes: [],
+                  similarity: 0,
+                  message: 'Không phát hiện khuôn mặt trong khung hình! Vui lòng ngồi chính diện trước camera.'
+                });
+                syncAiState(vw, vh, false);
+              } else if (fast.faceCount >= 2) {
+                lastSmoothFace = faceTrackerRef.current.evaluate({
+                  status: 'multiple_faces',
+                  faceCount: fast.faceCount,
+                  boxes: fast.boxes,
+                  similarity: 0,
+                  message: `Cảnh báo: Phát hiện ${fast.faceCount} người trong khung hình! Quy chế chỉ cho phép 1 thí sinh duy nhất.`
+                });
+                syncAiState(vw, vh, true);
+              } else if (lastSmoothFace && fast.boxes.length === 1) {
+                lastSmoothFace = { ...lastSmoothFace, boxes: fast.boxes };
+                syncAiState(vw, vh, false);
+              }
+            }
+          } else {
+            // Nhịp 2: Quét điện thoại & vật thể nghi vấn + bộ ổn định chống nhấp nháy
+            const rawPhone = await detectPhonesInFrame(video);
+            if (!isMounted) return;
+            if (rawPhone) {
+              lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
+              syncAiState(vw, vh, Boolean(lastSmoothPhone?.phoneDetected));
+            }
+          }
+          step += 1;
+        } catch (err) {
+          console.warn('Lỗi phân tích AI camera:', err?.message || err);
+        }
+      }
+      if (isMounted) {
+        timerId = setTimeout(runAiStep, 220);
+      }
+    };
+
+    timerId = setTimeout(runAiStep, 350);
 
     return () => {
       isMounted = false;
@@ -517,7 +677,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     };
   }, [submitResult, loading, cameraActive, forceTerminatedData, handleViolation, getReferenceSignature]);
 
-  // 2. Truyền luồng webcam siêu mượt 15 FPS (JPEG nhị phân bất đồng bộ + volatile emit không dồn nghẽn)
+  // 2. Truyền luồng webcam siêu mượt 18 FPS (JPEG nhị phân bất đồng bộ + volatile emit không dồn nghẽn)
   useEffect(() => {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
@@ -527,18 +687,18 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     let inFlight = false;
     let sentFramesInWindow = 0;
     let windowStart = performance.now();
-    let measuredFps = 15;
-    const targetFps = 15;
+    let measuredFps = 18;
+    const targetFps = 18;
     const intervalTarget = 1000 / targetFps;
 
     const sendFrameLoop = (timestamp) => {
       if (cancelled) return;
       if (!inFlight && timestamp - lastSent >= intervalTarget) {
         const video = videoRef.current;
-        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+        if (!document.hidden && socket.connected && video && video.readyState >= 2 && video.videoWidth > 0) {
           inFlight = true;
           lastSent = timestamp;
-          captureLiveFrameBuffer(video, 400, 0.56)
+          captureLiveFrameBuffer(video, 440, 0.62)
             .then((frameBuf) => {
               if (cancelled || !frameBuf) return;
               sentFramesInWindow += 1;
@@ -565,6 +725,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                 frameHeight: ai.frameHeight || video.videoHeight || 480,
                 aiModel: ai.aiModel || '',
                 message: ai.message || 'Đang phát camera trực tiếp',
+                isAway: tabPresenceRef.current.isAway,
+                tabSwitchCount: tabPresenceRef.current.tabSwitchCount,
                 fps: measuredFps,
                 sentAt: Date.now()
               });
@@ -913,37 +1075,39 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                 </button>
               </div>
 
-              {/* Nội dung câu hỏi */}
-              <div className="eg-question-body-text">
-                {currentQuestion.content}
-              </div>
+              {/* Nội dung câu hỏi & phương án (cuộn nội bộ nếu câu hỏi quá dài, giữ trọn trong 1 màn hình) */}
+              <div className="eg-question-scroll-body">
+                <div className="eg-question-body-text">
+                  {currentQuestion.content}
+                </div>
 
-              {/* Danh sách phương án trả lời */}
-              <div className="eg-options-list" role="radiogroup" aria-label="Phương án trả lời">
-                {currentQuestion.answers?.map((ans, idx) => {
-                  const isSelected = Number(answers[currentQuestion.id]) === ans.id;
-                  const letter = String.fromCharCode(65 + idx);
-                  return (
-                    <button
-                      key={ans.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      className={`eg-option-card ${isSelected ? 'is-selected' : ''}`}
-                      onClick={() => handleSelectAnswer(currentQuestion.id, ans.id)}
-                    >
-                      <span className="eg-option-indicator">
-                        {isSelected ? (
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                        ) : letter}
-                      </span>
-                      <span className="eg-option-letter">{letter}.</span>
-                      <span className="eg-option-text">{ans.answer_text}</span>
-                    </button>
-                  );
-                })}
+                {/* Danh sách phương án trả lời */}
+                <div className="eg-options-list" role="radiogroup" aria-label="Phương án trả lời">
+                  {currentQuestion.answers?.map((ans, idx) => {
+                    const isSelected = Number(answers[currentQuestion.id]) === ans.id;
+                    const letter = String.fromCharCode(65 + idx);
+                    return (
+                      <button
+                        key={ans.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        className={`eg-option-card ${isSelected ? 'is-selected' : ''}`}
+                        onClick={() => handleSelectAnswer(currentQuestion.id, ans.id)}
+                      >
+                        <span className="eg-option-indicator">
+                          {isSelected ? (
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                          ) : letter}
+                        </span>
+                        <span className="eg-option-letter">{letter}.</span>
+                        <span className="eg-option-text">{ans.answer_text}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Thanh điều hướng chuyển câu & Trạng thái lưu */}
@@ -1014,13 +1178,24 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                   <span>Camera AI giám sát đang hoạt động</span>
                 </div>
               )}
+              {cameraActive && (
+                <DetectionOverlay
+                  detections={liveDetections}
+                  frameWidth={videoDims.w}
+                  frameHeight={videoDims.h}
+                  objectFit="cover"
+                  compact={true}
+                  mirrored={true}
+                  enabled={true}
+                />
+              )}
               <div className="eg-cam-overlay-badge">Giám sát trực tiếp</div>
             </div>
 
             <div className="eg-ai-rules-tags">
               <span className="eg-mini-badge is-easy">Khóa Tab</span>
               <span className="eg-mini-badge is-easy">Chặn sao chép</span>
-              <span className="eg-mini-badge is-easy">Giám sát AI YOLOv8</span>
+              <span className="eg-mini-badge is-easy">Giám sát AI</span>
             </div>
 
             <div className={`eg-face-realtime-status ${!faceStatus.toLowerCase().includes('vi phạm') && !faceStatus.toLowerCase().includes('cảnh báo') && !faceStatus.toLowerCase().includes('lỗi') ? 'is-ok' : 'is-warning'}`}>
