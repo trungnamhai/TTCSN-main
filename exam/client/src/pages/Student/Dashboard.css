@@ -151,6 +151,39 @@
   font-size: 12.5px !important;
 }
 
+/* Nút Đổi mật khẩu ở dưới cùng thanh sidebar, ngay trên nút Đăng xuất */
+.eg-sidebar-pwd-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  color: var(--eg-ink, #0f172a);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.eg-sidebar-pwd-btn:hover {
+  background: #f8fafc;
+  color: var(--eg-accent, #2563eb);
+  border-color: #bfdbfe;
+}
+
+.eg-sidebar.is-collapsed .eg-sidebar-pwd-btn {
+  justify-content: center;
+  padding: 0;
+  width: 38px;
+  height: 38px;
+  margin: 0 auto;
+}
+
 /* 5 thẻ KPI trải đều 100% chiều ngang, không còn khoảng trống bên phải */
 .eg-dashboard-stats.eg-student-stats {
   display: grid !important;
@@ -863,13 +896,15 @@
   background: #dc2626;
 }
 
-.eg-camera-face-alert.is-no_face {
+.eg-camera-face-alert.is-no_face,
+.eg-camera-face-alert.is-turned_away {
   background: #fffbeb;
   border-color: #fde68a;
   color: #b45309;
 }
 
-.eg-camera-face-alert.is-no_face .eg-camera-face-alert-dot {
+.eg-camera-face-alert.is-no_face .eg-camera-face-alert-dot,
+.eg-camera-face-alert.is-turned_away .eg-camera-face-alert-dot {
   background: #d97706;
 }
 

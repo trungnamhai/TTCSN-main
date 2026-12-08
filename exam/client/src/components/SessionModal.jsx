@@ -2,6 +2,23 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { apiRequest } from '../services/api';
 import './SessionModal.css';
 
+function extractStartTime(rangeStr) {
+  const match = String(rangeStr || '').match(/(\d{1,2}:\d{2})/);
+  if (!match) return '08:00';
+  const [h, m] = match[1].split(':').map(Number);
+  return `${String(Math.min(23, Math.max(0, h || 0))).padStart(2, '0')}:${String(Math.min(59, Math.max(0, m || 0))).padStart(2, '0')}`;
+}
+
+function buildTimeRange(startTimeStr, durationMins) {
+  const start = extractStartTime(startTimeStr);
+  const [h, m] = start.split(':').map(Number);
+  const mins = Math.max(5, Number(durationMins) || 60);
+  const totalEnd = (h * 60 + m + mins) % (24 * 60);
+  const endH = String(Math.floor(totalEnd / 60)).padStart(2, '0');
+  const endM = String(totalEnd % 60).padStart(2, '0');
+  return `${start} - ${endH}:${endM}`;
+}
+
 export default function SessionModal({
   isOpen,
   session,
@@ -22,7 +39,7 @@ export default function SessionModal({
   const [title, setTitle] = useState('');
   const [room, setRoom] = useState('Phòng thi Trực tuyến 01');
   const [examDate, setExamDate] = useState('');
-  const [timeRange, setTimeRange] = useState('08:00 - 09:30');
+  const [startTime, setStartTime] = useState('08:00');
   const [durationMinutes, setDurationMinutes] = useState(60);
 
   const [loading, setLoading] = useState(false);
@@ -52,7 +69,7 @@ export default function SessionModal({
         setTitle(session.title || '');
         setRoom(session.room || 'Phòng thi Trực tuyến 01');
         setExamDate(session.exam_date || new Date().toLocaleDateString('vi-VN'));
-        setTimeRange(session.time_range || '08:00 - 09:30');
+        setStartTime(extractStartTime(session.time_range));
         setDurationMinutes(session.duration_minutes || 60);
       } else {
         const initSubj = subjects[0] || null;
@@ -71,7 +88,7 @@ export default function SessionModal({
         setTitle(initSubj ? `Ca thi môn ${initSubj.subject_name}` : '');
         setRoom('Phòng thi Trực tuyến 01');
         setExamDate(new Date().toLocaleDateString('vi-VN'));
-        setTimeRange('08:00 - 09:30');
+        setStartTime('08:00');
         setDurationMinutes(firstExam?.duration_minutes || 60);
       }
       setErrorMsg('');
@@ -166,7 +183,7 @@ export default function SessionModal({
         exam_id: Number(resolvedExamId) || (exams[0]?.id || 1),
         room: room.trim() || 'Phòng thi Trực tuyến',
         exam_date: examDate,
-        time_range: timeRange,
+        time_range: buildTimeRange(startTime, durationMinutes),
         duration_minutes: Number(durationMinutes) || 60,
         security_config: session?.security_config || {
           require_face_check: true,
@@ -358,7 +375,7 @@ export default function SessionModal({
             />
           </div>
 
-          <div className="eg-modal-grid-3">
+          <div className="eg-modal-grid-3 eg-session-schedule-grid">
             <div className="eg-form-group">
               <label className="eg-form-label">Phòng máy / Địa điểm</label>
               <input
@@ -382,22 +399,20 @@ export default function SessionModal({
             </div>
 
             <div className="eg-form-group">
-              <label className="eg-form-label">Khung giờ & Thời lượng (phút)</label>
+              <label className="eg-form-label">Khung giờ & Thời lượng</label>
               <div className="eg-inline-inputs">
                 <input
-                  type="text"
-                  className="eg-input"
-                  style={{ width: '64%' }}
-                  placeholder="08:00 - 09:30"
-                  value={timeRange}
-                  onChange={(e) => setTimeRange(e.target.value)}
+                  type="time"
+                  className="eg-input eg-time-input"
+                  title="Giờ bắt đầu"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
                 />
                 <input
                   type="number"
                   min="5"
                   max="360"
-                  className="eg-input"
-                  style={{ width: '36%' }}
+                  className="eg-input eg-duration-input"
                   title="Thời lượng làm bài (phút)"
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(e.target.value)}

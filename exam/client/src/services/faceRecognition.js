@@ -1,9 +1,13 @@
 const MODEL_URL = '/models';
 
 // Ngưỡng Euclidean chuẩn cho ResNet 128-D với 68-point full landmarks:
-// Cùng 1 người thường nằm trong 0.22 - 0.43; người khác thường > 0.55
-export const FACE_MATCH_THRESHOLD = 0.47;
-export const FACE_STRONG_MISMATCH_THRESHOLD = 0.55;
+// Cùng 1 người (ảnh thẻ vs webcam) thường nằm trong 0.25 - 0.48; người khác thường > 0.60
+export const FACE_MATCH_THRESHOLD = 0.52;
+export const FACE_STRONG_MISMATCH_THRESHOLD = 0.60;
+
+// Ngưỡng phát hiện quay mặt sang một bên từ 68 điểm mốc khuôn mặt (landmarks)
+export const HEAD_YAW_THRESHOLD = 0.34;
+export const HEAD_EYE_YAW_THRESHOLD = 0.42;
 
 let faceapiMod = null;
 let modelsLoaded = false;
@@ -52,11 +56,53 @@ export function euclideanDistance128(vecA, vecB) {
 }
 
 /**
- * Đổi khoảng cách Euclidean 128-D sang % tương đồng trực quan
+ * Đổi khoảng cách Euclidean 128-D sang % tương đồng trực quan (đường cong logistic hiệu chuẩn cho dlib ResNet-34):
+ * - dist ~ 0.32 -> ~88%, dist ~ 0.40 -> ~78%, dist ~ 0.48 -> ~63%, dist = 0.52 -> ~54%, dist >= 0.62 -> <= 33%
  */
 export function distanceToSimilarity(distance) {
   if (typeof distance !== 'number' || Number.isNaN(distance)) return 0;
-  return Math.max(0, Math.min(100, Math.round((1 - Math.min(1, distance / 0.85)) * 100)));
+  if (distance <= 0.15) return 99;
+  const score = 100 / (1 + Math.exp(9 * (distance - 0.54)));
+  return Math.max(0, Math.min(99, Math.round(score)));
+}
+
+/**
+ * Ước lượng góc quay ngang của đầu (Yaw) từ 68-point landmarks để phân biệt
+ * hành vi quay nghiêng mặt với sai khuôn mặt (người khác).
+ */
+export function estimateHeadPose(landmarks) {
+  const pts = landmarks?.positions;
+  if (!Array.isArray(pts) || pts.length < 46) {
+    return { isTurnedAway: false, yaw: 0, eyeYaw: 0, direction: 'center' };
+  }
+
+  const leftEdgeX = (pts[0].x + pts[1].x + pts[2].x) / 3;
+  const rightEdgeX = (pts[14].x + pts[15].x + pts[16].x) / 3;
+  const noseX = pts[30].x;
+  const faceWidth = Math.abs(rightEdgeX - leftEdgeX);
+
+  let jawYaw = 0;
+  if (faceWidth > 1) {
+    const distLeft = Math.abs(noseX - leftEdgeX);
+    const distRight = Math.abs(rightEdgeX - noseX);
+    jawYaw = (distLeft - distRight) / faceWidth;
+  }
+
+  const leftEyeX = (pts[36].x + pts[39].x) / 2;
+  const rightEyeX = (pts[42].x + pts[45].x) / 2;
+  const eyesMidX = (leftEyeX + rightEyeX) / 2;
+  const interEyeDist = Math.abs(rightEyeX - leftEyeX);
+  const eyeYaw = interEyeDist > 1 ? Math.abs(noseX - eyesMidX) / interEyeDist : 0;
+
+  const isTurnedAway = Math.abs(jawYaw) >= HEAD_YAW_THRESHOLD || eyeYaw >= HEAD_EYE_YAW_THRESHOLD;
+  const direction = !isTurnedAway ? 'center' : jawYaw > 0 ? 'right' : 'left';
+
+  return {
+    isTurnedAway,
+    yaw: Number(jawYaw.toFixed(3)),
+    eyeYaw: Number(eyeYaw.toFixed(3)),
+    direction
+  };
 }
 
 /**
@@ -160,7 +206,12 @@ export function createFaceStabilityTracker() {
       consecutiveMismatch = 0;
     },
     evaluate(rawResult) {
-      if (!rawResult || rawResult.status === 'no_face' || rawResult.status === 'multiple_faces') {
+      if (
+        !rawResult ||
+        rawResult.status === 'no_face' ||
+        rawResult.status === 'multiple_faces' ||
+        rawResult.status === 'turned_away'
+      ) {
         recentDistances = [];
         consecutiveMismatch = 0;
         return rawResult;
@@ -333,6 +384,22 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
   }
 
   const similarity = distanceToSimilarity(minDistance);
+  const pose = estimateHeadPose(fullDetection.landmarks);
+
+  // Khi thí sinh quay nghiêng mặt quá mức, báo nhắc nhìn thẳng thay vì kết luận nhầm là "Sai khuôn mặt"
+  if (pose.isTurnedAway) {
+    return {
+      status: 'turned_away',
+      faceCount: 1,
+      distance: Number(minDistance.toFixed(3)),
+      similarity,
+      pose,
+      boxes,
+      descriptor: liveVec,
+      message: 'Vui lòng nhìn thẳng vào camera! Khuôn mặt đang quay nghiêng nên không thể xác thực chính xác.'
+    };
+  }
+
   const isMatch = minDistance <= FACE_MATCH_THRESHOLD;
 
   if (!isMatch) {

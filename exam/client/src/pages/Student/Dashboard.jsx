@@ -32,7 +32,6 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   const [selectedAttemptId, setSelectedAttemptId] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [loading, setLoading] = useState(false);
 
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -75,7 +74,6 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
 
   // 4. Fetch danh sách ca thi, lịch sử thi & trạng thái ảnh hồ sơ từ backend
   const fetchStudentData = async () => {
-    setLoading(true);
     setErrorMsg('');
     try {
       const [sesData, attData, meData] = await Promise.allSettled([
@@ -123,8 +121,6 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       }
     } catch {
       setProfileChecked(true);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -347,7 +343,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
             }
 
             const isOk = faceResult.status === 'match';
-            const faceColor = isOk ? '#16a34a' : '#ef4444';
+            const isTurnedAway = faceResult.status === 'turned_away';
+            const faceColor = isOk ? '#16a34a' : isTurnedAway ? '#f59e0b' : '#ef4444';
             smoothFaceBoxesRef.current.forEach((b, idx) => {
               let faceLabel = 'Khuôn mặt';
               if (faceResult.status === 'multiple_faces') {
@@ -356,6 +353,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                 faceLabel = typeof faceResult.similarity === 'number'
                   ? `Đúng thí sinh · ${faceResult.similarity}%`
                   : '1 khuôn mặt hợp lệ';
+              } else if (isTurnedAway) {
+                faceLabel = 'NHÌN THẲNG CAMERA';
               } else if (faceResult.status === 'mismatch') {
                 faceLabel = typeof faceResult.similarity === 'number'
                   ? `SAI KHUÔN MẶT · ${faceResult.similarity}%`
@@ -835,6 +834,19 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
             {!sidebarCollapsed && <span>Thu gọn thanh menu</span>}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowChangePassword(true)}
+            className="eg-sidebar-pwd-btn"
+            title={sidebarCollapsed ? "Đổi mật khẩu" : "Đổi mật khẩu tài khoản"}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            {!sidebarCollapsed && <span>Đổi mật khẩu</span>}
+          </button>
+
           <button type="button" onClick={onLogout} className="eg-dashboard-logout" title={sidebarCollapsed ? "Đăng xuất" : undefined}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -861,7 +873,7 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
 
       {/* ===== Khu vực nội dung chính ===== */}
       <main className="eg-main">
-        {/* 1. Header trên cùng + Ảnh hồ sơ khuôn mặt thí sinh */}
+        {/* 1. Header trên cùng: Ảnh đại diện, Tên và Mã sinh viên */}
         <div className="eg-student-top-card">
           <div className="eg-student-identity-block">
             <div className={`eg-student-avatar-wrap ${profileImageUrl ? 'is-verified' : 'is-missing'}`}>
@@ -886,69 +898,11 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
             </div>
 
             <div className="eg-dashboard-welcome">
-              <span className="eg-dashboard-eyebrow">HỆ THỐNG KHẢO THÍ TRỰC TUYẾN · KHU VỰC THÍ SINH</span>
-              <h1 className="eg-dashboard-title">Bảng điều khiển Thí sinh</h1>
+              <h1 className="eg-dashboard-title">{studentInfo.full_name}</h1>
               <div className="eg-student-meta-row">
-                <span>Xin chào <strong>{studentInfo.full_name}</strong></span>
-                <span className="eg-meta-sep">·</span>
                 <span>Mã SV: <strong>{studentInfo.username}</strong></span>
-                <span className="eg-meta-sep">·</span>
-                <span className="eg-badge-student-ready">● Sẵn sàng tham gia thi</span>
-              </div>
-              <div className="eg-student-face-inline">
-                {profileImageUrl ? (
-                  <>
-                    <span className="eg-face-status-badge ok">✓ Ảnh hồ sơ khuôn mặt: Đã cập nhật</span>
-                    <span className="eg-student-face-note">Chỉ Giảng viên mới có quyền thay đổi</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="eg-face-status-badge warn">! Chưa cập nhật ảnh hồ sơ khuôn mặt</span>
-                    {profileChecked && (
-                      <button
-                        type="button"
-                        className="eg-student-face-btn"
-                        onClick={() => setShowFaceEnrollModal(true)}
-                      >
-                        Cập nhật ảnh hồ sơ ngay
-                      </button>
-                    )}
-                  </>
-                )}
               </div>
             </div>
-          </div>
-
-          <div className="eg-dashboard-actions eg-student-header-actions">
-            {!profileImageUrl && profileChecked && (
-              <button
-                type="button"
-                onClick={() => setShowFaceEnrollModal(true)}
-                className="eg-primary-btn eg-student-enroll-header-btn"
-              >
-                Cập nhật ảnh khuôn mặt
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowChangePassword(true)}
-              className="eg-dashboard-pwd-btn"
-              title="Đổi mật khẩu tài khoản"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              Đổi mật khẩu
-            </button>
-            <button
-              type="button"
-              onClick={fetchStudentData}
-              className="eg-dashboard-refresh"
-              disabled={loading}
-            >
-              {loading ? 'Đang tải...' : '↻ Làm mới'}
-            </button>
           </div>
         </div>
 
@@ -1328,16 +1282,21 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                       <div className="eg-camera-face-alert-top">
                         <strong className="eg-camera-face-alert-label">
                           {cameraFaceCheck.status === 'match' && 'Đúng khuôn mặt hồ sơ'}
+                          {cameraFaceCheck.status === 'turned_away' && 'Cảnh báo: Vui lòng nhìn thẳng vào camera'}
                           {cameraFaceCheck.status === 'mismatch' && 'Cảnh báo: Sai khuôn mặt!'}
                           {cameraFaceCheck.status === 'no_face' && 'Không phát hiện người'}
                           {cameraFaceCheck.status === 'multiple_faces' && 'Cảnh báo: Nhiều người'}
                           {cameraFaceCheck.status === 'checking' && (faceModelsReady ? 'Đang đối chiếu khuôn mặt...' : 'Đang nạp mô hình AI 128-D...')}
                         </strong>
-                        {typeof cameraFaceCheck.similarity === 'number' && cameraFaceCheck.status !== 'no_face' && (
+                        {cameraFaceCheck.status === 'turned_away' ? (
+                          <span className="eg-camera-sim-pill">
+                            Góc mặt nghiêng
+                          </span>
+                        ) : typeof cameraFaceCheck.similarity === 'number' && cameraFaceCheck.status !== 'no_face' ? (
                           <span className="eg-camera-sim-pill">
                             Khớp {cameraFaceCheck.similarity}%
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <span className="eg-camera-face-alert-msg">{cameraFaceCheck.message}</span>
                     </div>

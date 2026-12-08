@@ -287,6 +287,20 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
+      if (rt.status === 'turned_away') {
+        return {
+          faceCount: 1,
+          status: 'VIOLATION',
+          violationType: 'LOOKING_AWAY',
+          verified: false,
+          euclideanDistance: rt.distance,
+          message: rt.message,
+          boxes: [],
+          liveSignature: rt.descriptor,
+          faceSignature: rt.descriptor,
+          aiModel: 'FaceAPI 128-D ResNet'
+        };
+      }
       if (rt.status === 'mismatch') {
         return {
           faceCount: 1,

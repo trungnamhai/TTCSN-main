@@ -1,9 +1,40 @@
 .eg-session-modal {
-  max-width: 580px;
+  max-width: 600px;
   width: 94%;
+}
+
+.eg-session-schedule-grid {
+  grid-template-columns: 1.15fr 0.85fr 1.3fr;
+  align-items: end;
+}
+
+.eg-session-schedule-grid .eg-form-label {
+  white-space: nowrap;
 }
 
 .eg-inline-inputs {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
+}
+
+.eg-inline-inputs .eg-time-input {
+  flex: 1;
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 6px;
+}
+
+.eg-inline-inputs .eg-duration-input {
+  flex: 0 0 64px;
+  width: 64px;
+  text-align: center;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+@media (max-width: 640px) {
+  .eg-session-schedule-grid {
+    grid-template-columns: 1fr;
+  }
 }

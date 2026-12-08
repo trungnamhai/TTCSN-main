@@ -818,6 +818,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   const getViolationLabel = (type) => {
     const map = {
       FACE_MISMATCH: 'Khuôn mặt khác (Nghi thi hộ)',
+      LOOKING_AWAY: 'Quay mặt khỏi màn hình',
       MULTIPLE_FACES: 'Nhiều người trong khung hình',
       PHONE_DETECTED: 'Dùng điện thoại (YOLOv8)',
       MATERIAL_DETECTED: 'Tài liệu nghi vấn (YOLOv8)',
@@ -1082,6 +1083,19 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
             {!sidebarCollapsed && <span>Thu gọn thanh menu</span>}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowChangePassword(true)}
+            className="eg-sidebar-pwd-btn"
+            title={sidebarCollapsed ? "Đổi mật khẩu" : "Đổi mật khẩu tài khoản"}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            {!sidebarCollapsed && <span>Đổi mật khẩu</span>}
+          </button>
+
           <button type="button" onClick={onLogout} className="eg-dashboard-logout" title={sidebarCollapsed ? "Đăng xuất" : undefined}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <path d="M9 4H5v16h4M16 8l4 4-4 4M20 12H9" />
@@ -1139,33 +1153,8 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               </svg>
               {loading ? 'Đang tải...' : 'Làm mới'}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowChangePassword(true)}
-              className="eg-dashboard-pwd-btn"
-              title="Đổi mật khẩu tài khoản"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
-                <rect x="5" y="11" width="14" height="10" />
-                <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-              </svg>
-              Đổi mật khẩu
-            </button>
           </div>
         </header>
-
-        {/* Dải trạng thái giám sát AI */}
-        <section className="eg-monitor-strip" aria-label="Trạng thái giám sát">
-          <div className="eg-monitor-status">
-            <span className="eg-monitor-badge">GIÁM SÁT AI</span>
-            <span className="eg-live-dot" aria-hidden="true" />
-            <p>Hệ thống AI phát hiện gian lận tự động hoạt động liên tục</p>
-          </div>
-          <div className="eg-monitor-session">
-            <span>CA TRỰC HIỆN TẠI</span>
-            <strong>{dashboard.session?.session_code || 'EXAM88'}</strong>
-          </div>
-        </section>
 
         {/* Thanh chuyển tab trực tiếp trên điện thoại (Không cần bấm menu 3 gạch) */}
         <div className="eg-mobile-nav-tabs">
