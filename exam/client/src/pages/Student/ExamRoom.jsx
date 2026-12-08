@@ -297,7 +297,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       if (!skipSnapshotTypes.has(violationType)) {
         try {
           if (videoRef.current && videoRef.current.readyState >= 2) {
-            evidenceImageBase64 = captureLiveThumbnail(videoRef.current, 640, 0.78);
+            evidenceImageBase64 = captureFrameFromVideo(videoRef.current, 640, 0.78);
           }
         } catch {
           // ignore capture error
@@ -311,6 +311,10 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
           body: {
             attemptId: attempt?.id || session.session_id || 1,
             violationType,
+            euclideanDistance:
+              violationType === 'FACE_MISMATCH'
+                ? (latestAiResultRef.current?.euclideanDistance ?? null)
+                : null,
             imageBase64: evidenceImageBase64
           }
         });
@@ -331,7 +335,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   });
 
   // 1. Phân tích AI sinh trắc học & chống thi hộ
-  const lastFaceWarningRef = useRef(0);
+  const lastViolationByTypeRef = useRef({});
+  const violationStreakRef = useRef({ type: null, count: 0, startAt: 0 });
   const noFaceStartRef = useRef(null);
   const lastNoFaceAlertRef = useRef(0);
   const [faceStatus, setFaceStatus] = useState('Đang quét khuôn mặt AI...');
@@ -419,9 +424,12 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
           latestAiResultRef.current = analysis;
 
           if (analysis.status === 'VIOLATION') {
-            if (analysis.violationType === 'NO_FACE') {
+            const vType = analysis.violationType;
+            const now = Date.now();
+
+            if (vType === 'NO_FACE') {
+              violationStreakRef.current = { type: null, count: 0, startAt: 0 };
               // Chỉ cảnh báo vi phạm khi thí sinh vắng mặt trong khung hình quá 10 giây
-              const now = Date.now();
               if (!noFaceStartRef.current) {
                 noFaceStartRef.current = now;
               }
@@ -431,7 +439,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
               } else {
                 const msg = `Cảnh báo vi phạm: Thí sinh vắng mặt khỏi khung hình quá 10 giây (${absentSec}s)!`;
                 setFaceStatus(msg);
-                if (now - lastNoFaceAlertRef.current >= 10000) {
+                if (now - lastNoFaceAlertRef.current >= 20000) {
                   lastNoFaceAlertRef.current = now;
                   handleViolation('NO_FACE', msg);
                   setSecurityAlert({
@@ -443,27 +451,53 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
               }
             } else {
               noFaceStartRef.current = null;
-              setFaceStatus(analysis.message);
-              const now = Date.now();
-              // Tránh spam dồn dập, cảnh báo cách nhau ít nhất 4 giây
-              if (now - lastFaceWarningRef.current > 4000) {
-                lastFaceWarningRef.current = now;
-                handleViolation(analysis.violationType, analysis.message);
-                if (
-                  analysis.violationType === 'FACE_MISMATCH' ||
-                  analysis.violationType === 'MULTIPLE_FACES' ||
-                  analysis.violationType === 'PHONE_DETECTED'
-                ) {
-                  setSecurityAlert({
-                    type: analysis.violationType,
-                    message: analysis.message,
-                    time: new Date().toLocaleTimeString('vi-VN')
-                  });
+
+              // Đếm chuỗi khung hình vi phạm liên tiếp để tránh báo giả do nháy 1 khung hình
+              if (violationStreakRef.current.type === vType) {
+                violationStreakRef.current.count += 1;
+              } else {
+                violationStreakRef.current = { type: vType, count: 1, startAt: now };
+              }
+
+              const elapsedMs = now - violationStreakRef.current.startAt;
+              const lastLoggedAt = lastViolationByTypeRef.current[vType] || 0;
+
+              if (vType === 'LOOKING_AWAY') {
+                // Chỉ ghi nhận vi phạm khi quay mặt liên tục >= 3.5 giây, và giãn cách 20 giây giữa các lần báo
+                const awaySec = (elapsedMs / 1000).toFixed(1);
+                if (elapsedMs < 3500) {
+                  setFaceStatus(`Đang quay mặt khỏi màn hình (${awaySec}s/3.5s) — Vui lòng nhìn thẳng vào camera!`);
+                } else {
+                  setFaceStatus(analysis.message);
+                  if (now - lastLoggedAt >= 20000) {
+                    lastViolationByTypeRef.current[vType] = now;
+                    handleViolation('LOOKING_AWAY', analysis.message);
+                  }
+                }
+              } else {
+                // FACE_MISMATCH / MULTIPLE_FACES / PHONE_DETECTED: xác nhận sau 2 khung hình liên tiếp, giãn cách 15 giây
+                setFaceStatus(analysis.message);
+                const confirmed = violationStreakRef.current.count >= 2;
+                if (confirmed && now - lastLoggedAt >= 15000) {
+                  lastViolationByTypeRef.current[vType] = now;
+                  handleViolation(vType, analysis.message);
+                  if (
+                    vType === 'FACE_MISMATCH' ||
+                    vType === 'MULTIPLE_FACES' ||
+                    vType === 'PHONE_DETECTED'
+                  ) {
+                    setSecurityAlert({
+                      type: vType,
+                      message: analysis.message,
+                      time: new Date().toLocaleTimeString('vi-VN')
+                    });
+                  }
                 }
               }
             }
           } else {
             noFaceStartRef.current = null;
+            violationStreakRef.current = { type: null, count: 0, startAt: 0 };
             setFaceStatus(analysis.message || 'Khuôn mặt hợp lệ (Đúng thí sinh)');
           }
         } catch (err) {

@@ -111,11 +111,12 @@ async function saveViolationInternal({
     try {
       const base64Data = imageBase64.split('base64,')[1];
       const safeStudentCode = String(studentCode || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
-      const fileName = `evidence_${safeStudentCode}_${Date.now()}.jpg`;
-      const uploadDir = path.join(__dirname, '..', 'uploads');
-      if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-      fs.writeFileSync(path.join(uploadDir, fileName), Buffer.from(base64Data, 'base64'));
-      evidencePath = `/uploads/${fileName}`;
+      const safeType = String(violationType || 'VIOLATION').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fileName = `violation_${safeStudentCode}_${safeType}_${Date.now()}.jpg`;
+      const violationDir = path.join(__dirname, '..', 'uploads', 'violations');
+      if (!fs.existsSync(violationDir)) fs.mkdirSync(violationDir, { recursive: true });
+      fs.writeFileSync(path.join(violationDir, fileName), Buffer.from(base64Data, 'base64'));
+      evidencePath = `/uploads/violations/${fileName}`;
     } catch (e) {
       evidencePath = '/uploads/evidence_capture.jpg';
     }
