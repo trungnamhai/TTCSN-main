@@ -2,7 +2,8 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { apiRequest } from '../../services/api';
 import { socket } from '../../services/socket';
 import { useAntiCheat } from '../../hooks/useAntiCheat';
-import { analyzeRealFrame, captureFrameFromVideo, captureLiveThumbnail } from '../../services/vision';
+import { analyzeRealFrame, captureFrameFromVideo, captureLiveFrameBuffer } from '../../services/vision';
+import { loadStudentProfileDescriptors } from '../../services/faceRecognition';
 import './ExamRoom.css';
 
 export default function ExamRoom({ authData, onExit, onLogout }) {
@@ -335,6 +336,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   const lastNoFaceAlertRef = useRef(0);
   const [faceStatus, setFaceStatus] = useState('Đang quét khuôn mặt AI...');
   const refSigRef = useRef(null);
+  const profileLoadedRef = useRef(false);
   const latestAiResultRef = useRef({
     status: 'OK',
     violationType: null,
@@ -345,6 +347,35 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     message: 'Xác thực khuôn mặt thí sinh hợp lệ.'
   });
 
+  // Luôn tải bộ vector khuôn mặt gốc đã đăng ký của thí sinh từ DB (/auth/me)
+  // để đảm bảo đối chiếu chính xác với chủ tài khoản, không bị ghi đè bởi người lạ
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await loadStudentProfileDescriptors({
+          token: authData?.token,
+          user: student
+        });
+        if (!cancelled && Array.isArray(res?.descriptors) && res.descriptors.length > 0) {
+          refSigRef.current = res.descriptors;
+          try {
+            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(res.descriptors));
+          } catch {}
+        }
+      } catch {
+        // fallback handled by getReferenceSignature
+      } finally {
+        if (!cancelled) {
+          profileLoadedRef.current = true;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authData?.token, student]);
+
   const getReferenceSignature = useCallback(() => {
     if (refSigRef.current) return refSigRef.current;
     if (authData?.verifiedFace?.faceSignature) {
@@ -354,8 +385,11 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     try {
       const stored = sessionStorage.getItem('examguard_ref_signature');
       if (stored) {
-        refSigRef.current = JSON.parse(stored);
-        return refSigRef.current;
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          refSigRef.current = parsed;
+          return refSigRef.current;
+        }
       }
     } catch {
       // ignore
@@ -373,17 +407,16 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       if (!isMounted) return;
       if (videoRef.current && videoRef.current.readyState >= 2) {
         try {
-          let refSig = getReferenceSignature();
+          const refSig = getReferenceSignature();
+          // Chờ tải xong vector hồ sơ gốc từ DB trước khi chạy đối chiếu khuôn mặt
+          if (!refSig && !profileLoadedRef.current) {
+            if (isMounted) timerId = setTimeout(runAiStep, 300);
+            return;
+          }
           const analysis = await analyzeRealFrame(videoRef.current, refSig);
           if (!isMounted) return;
 
           latestAiResultRef.current = analysis;
-
-          // Nếu chưa có baseline signature, lấy khung hình hợp lệ đầu tiên làm khuôn mặt gốc
-          if (!refSig && analysis.faceSignature && analysis.status === 'OK') {
-            refSigRef.current = analysis.faceSignature;
-            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
-          }
 
           if (analysis.status === 'VIOLATION') {
             if (analysis.violationType === 'NO_FACE') {
@@ -416,6 +449,17 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
               if (now - lastFaceWarningRef.current > 4000) {
                 lastFaceWarningRef.current = now;
                 handleViolation(analysis.violationType, analysis.message);
+                if (
+                  analysis.violationType === 'FACE_MISMATCH' ||
+                  analysis.violationType === 'MULTIPLE_FACES' ||
+                  analysis.violationType === 'PHONE_DETECTED'
+                ) {
+                  setSecurityAlert({
+                    type: analysis.violationType,
+                    message: analysis.message,
+                    time: new Date().toLocaleTimeString('vi-VN')
+                  });
+                }
               }
             }
           } else {
@@ -439,40 +483,62 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     };
   }, [submitResult, loading, cameraActive, forceTerminatedData, handleViolation, getReferenceSignature]);
 
-  // 2. Truyền luồng webcam mượt mà (6 FPS tối ưu CPU để không gây lag khi bấm chọn đáp án)
+  // 2. Truyền luồng webcam siêu mượt 15 FPS (JPEG nhị phân bất đồng bộ + volatile emit không dồn nghẽn)
   useEffect(() => {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
+    let cancelled = false;
     let animId = null;
     let lastSent = 0;
-    const intervalTarget = 1000 / 6; // 6 FPS nhẹ CPU, vẫn mượt cho giám thị theo dõi
+    let inFlight = false;
+    let sentFramesInWindow = 0;
+    let windowStart = performance.now();
+    let measuredFps = 15;
+    const targetFps = 15;
+    const intervalTarget = 1000 / targetFps;
 
     const sendFrameLoop = (timestamp) => {
-      if (timestamp - lastSent >= intervalTarget) {
-        if (videoRef.current && videoRef.current.readyState >= 2) {
-          try {
-            const liveThumb = captureLiveThumbnail(videoRef.current, 420, 0.68);
-            const ai = latestAiResultRef.current || {};
-            socket.emit('student:camera_heartbeat', {
-              studentCode: student.username || student.studentCode || 'SV2026001',
-              fullName: student.full_name || student.fullName || student.username || 'Thí sinh',
-              sessionCode: session.session_code || 'EXAM88',
-              liveFrame: liveThumb,
-              faceStatus: ai.status || 'OK',
-              violationType: ai.violationType || null,
-              faceCount: ai.faceCount || 1,
-              detections: Array.isArray(ai.detections) ? ai.detections : [],
-              frameWidth: ai.frameWidth || videoRef.current.videoWidth || 640,
-              frameHeight: ai.frameHeight || videoRef.current.videoHeight || 480,
-              aiModel: ai.aiModel || '',
-              message: ai.message || 'Đang phát camera trực tiếp',
-              fps: 6,
-              sentAt: Date.now()
+      if (cancelled) return;
+      if (!inFlight && timestamp - lastSent >= intervalTarget) {
+        const video = videoRef.current;
+        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+          inFlight = true;
+          lastSent = timestamp;
+          captureLiveFrameBuffer(video, 400, 0.56)
+            .then((frameBuf) => {
+              if (cancelled || !frameBuf) return;
+              sentFramesInWindow += 1;
+              const elapsed = performance.now() - windowStart;
+              if (elapsed >= 1000) {
+                measuredFps = Math.max(1, Math.round((sentFramesInWindow * 1000) / elapsed));
+                sentFramesInWindow = 0;
+                windowStart = performance.now();
+              }
+
+              const ai = latestAiResultRef.current || {};
+              const emitTarget = socket.volatile || socket;
+              emitTarget.emit('student:camera_heartbeat', {
+                studentCode: student.username || student.studentCode || 'SV2026001',
+                fullName: student.full_name || student.fullName || student.username || 'Thí sinh',
+                sessionCode: session.session_code || 'EXAM88',
+                liveFrame: frameBuf,
+                isBinary: frameBuf instanceof ArrayBuffer,
+                faceStatus: ai.status || 'OK',
+                violationType: ai.violationType || null,
+                faceCount: ai.faceCount || 1,
+                detections: Array.isArray(ai.detections) ? ai.detections : [],
+                frameWidth: ai.frameWidth || video.videoWidth || 640,
+                frameHeight: ai.frameHeight || video.videoHeight || 480,
+                aiModel: ai.aiModel || '',
+                message: ai.message || 'Đang phát camera trực tiếp',
+                fps: measuredFps,
+                sentAt: Date.now()
+              });
+            })
+            .catch(() => {})
+            .finally(() => {
+              inFlight = false;
             });
-            lastSent = timestamp;
-          } catch {
-            // ignore
-          }
         }
       }
       animId = requestAnimationFrame(sendFrameLoop);
@@ -481,6 +547,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     animId = requestAnimationFrame(sendFrameLoop);
 
     return () => {
+      cancelled = true;
       if (animId) cancelAnimationFrame(animId);
       socket.emit('student:camera_stopped');
     };

@@ -94,6 +94,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   const selectedLiveCam = selectedLiveCamRaw
     ? (liveFeeds[selectedLiveCamRaw.studentCode] || selectedLiveCamRaw)
     : null;
+  const liveImgRefs = useRef({});
+  const modalLiveImgRef = useRef(null);
+  const liveFrameUrlsRef = useRef({});
+  const liveMetaSyncRef = useRef({});
+  const selectedLiveCodeRef = useRef(null);
+  selectedLiveCodeRef.current = selectedLiveCamRaw?.studentCode || null;
   const [expandedViolationStudent, setExpandedViolationStudent] = useState(null);
   const [viewingViolationEvidence, setViewingViolationEvidence] = useState(null);
 
@@ -406,6 +412,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   };
 
   const handleClearLiveCameras = () => {
+    Object.values(liveFrameUrlsRef.current).forEach((url) => {
+      if (typeof url === 'string' && url.startsWith('blob:')) {
+        URL.revokeObjectURL(url);
+      }
+    });
+    liveFrameUrlsRef.current = {};
+    liveMetaSyncRef.current = {};
     setLiveFeeds({});
     setSelectedLiveCam(null);
     setStatusMsg('Đã làm mới khu vực camera giám sát (chỉ hiển thị thí sinh đang trực tuyến).');
@@ -444,17 +457,61 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
     const handleHeartbeat = (data) => {
       if (!data || !data.studentCode) return;
-      setLiveFeeds((prev) => ({
-        ...prev,
-        [data.studentCode]: {
-          ...data,
-          lastSeen: Date.now()
+      const code = data.studentCode;
+
+      let frameUrl = null;
+      if (typeof data.liveFrame === 'string') {
+        frameUrl = data.liveFrame;
+      } else if (data.liveFrame instanceof ArrayBuffer || ArrayBuffer.isView(data.liveFrame)) {
+        const blob = new Blob([data.liveFrame], { type: 'image/jpeg' });
+        frameUrl = URL.createObjectURL(blob);
+      }
+
+      if (frameUrl) {
+        const prevUrl = liveFrameUrlsRef.current[code];
+        liveFrameUrlsRef.current[code] = frameUrl;
+
+        // Cập nhật trực tiếp vào thẻ <img> DOM để đạt 15-20 FPS siêu mượt mà KHÔNG re-render toàn bộ Dashboard
+        const gridImg = liveImgRefs.current[code];
+        if (gridImg) {
+          gridImg.src = frameUrl;
         }
-      }));
+        if (selectedLiveCodeRef.current === code && modalLiveImgRef.current) {
+          modalLiveImgRef.current.src = frameUrl;
+        }
+
+        if (typeof prevUrl === 'string' && prevUrl.startsWith('blob:') && prevUrl !== frameUrl) {
+          setTimeout(() => URL.revokeObjectURL(prevUrl), 400);
+        }
+      }
+
+      const now = Date.now();
+      const detCount = Array.isArray(data.detections) ? data.detections.length : 0;
+      const statusKey = `${data.faceStatus || ''}|${data.violationType || ''}|${data.faceCount || 0}|${data.message || ''}|${detCount}`;
+      const prevMeta = liveMetaSyncRef.current[code];
+
+      // Chỉ cập nhật React state khi có thí sinh mới, trạng thái AI thay đổi, hoặc định kỳ ~650ms (đồng bộ FPS & khung overlay)
+      if (!prevMeta || prevMeta.statusKey !== statusKey || now - prevMeta.lastSyncAt >= 650) {
+        liveMetaSyncRef.current[code] = { lastSyncAt: now, statusKey };
+        setLiveFeeds((prev) => ({
+          ...prev,
+          [code]: {
+            ...data,
+            liveFrame: liveFrameUrlsRef.current[code] || prev[code]?.liveFrame || null,
+            lastSeen: now
+          }
+        }));
+      }
     };
 
     const handleCameraStopped = ({ studentCode } = {}) => {
       if (!studentCode) return;
+      const prevUrl = liveFrameUrlsRef.current[studentCode];
+      if (typeof prevUrl === 'string' && prevUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      delete liveFrameUrlsRef.current[studentCode];
+      delete liveMetaSyncRef.current[studentCode];
       setLiveFeeds((prev) => {
         if (!prev[studentCode]) return prev;
         const next = { ...prev };
@@ -535,6 +592,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
     return () => {
       clearInterval(staleSweepInterval);
+      Object.values(liveFrameUrlsRef.current).forEach((url) => {
+        if (typeof url === 'string' && url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+      });
+      liveFrameUrlsRef.current = {};
       socket.off('proctoring:violation_alert');
       socket.off('proctoring:live_heartbeat', handleHeartbeat);
       socket.off('proctoring:camera_stopped', handleCameraStopped);
@@ -1324,7 +1387,16 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                     <div className="eg-cam-card-media">
                       {feed.liveFrame ? (
                         <>
-                          <img src={feed.liveFrame} alt={`Cam ${feed.studentCode}`} className="eg-cam-card-img" />
+                          <img
+                            ref={(el) => {
+                              if (el) liveImgRefs.current[feed.studentCode] = el;
+                              else delete liveImgRefs.current[feed.studentCode];
+                            }}
+                            src={liveFrameUrlsRef.current[feed.studentCode] || feed.liveFrame}
+                            alt={`Cam ${feed.studentCode}`}
+                            className="eg-cam-card-img"
+                            decoding="async"
+                          />
                           <DetectionOverlay
                             detections={feed.detections}
                             frameWidth={feed.frameWidth || 640}
@@ -3279,8 +3351,10 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                 {selectedLiveCam.liveFrame ? (
                   <>
                     <img
-                      src={selectedLiveCam.liveFrame}
+                      ref={modalLiveImgRef}
+                      src={liveFrameUrlsRef.current[selectedLiveCam.studentCode] || selectedLiveCam.liveFrame}
                       alt="Live Cam"
+                      decoding="async"
                       style={{ width: '100%', maxHeight: '420px', objectFit: 'contain', display: 'block' }}
                     />
                     <DetectionOverlay

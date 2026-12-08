@@ -1,4 +1,7 @@
+import { apiRequest } from './api';
+
 const MODEL_URL = '/models';
+const profileDescriptorCache = new Map();
 
 // Ngưỡng Euclidean chuẩn cho ResNet 128-D với 68-point full landmarks:
 // Cùng 1 người (ảnh thẻ vs webcam) thường nằm trong 0.25 - 0.48; người khác thường > 0.60
@@ -238,7 +241,8 @@ export async function extractFaceDescriptor(mediaElement, options = {}) {
     faceCount: 1,
     descriptor: Array.from(singleFull.descriptor),
     box: scaledBox,
-    boxes: [scaledBox]
+    boxes: [scaledBox],
+    landmarks: singleFull.landmarks
   };
 }
 
@@ -248,6 +252,9 @@ export async function extractFaceDescriptor(mediaElement, options = {}) {
  */
 export async function extractReferenceDescriptorsFromUrl(imageUrl) {
   if (!imageUrl) return [];
+  if (profileDescriptorCache.has(imageUrl)) {
+    return profileDescriptorCache.get(imageUrl);
+  }
   await loadFaceModels();
 
   const img = await new Promise((resolve, reject) => {
@@ -290,7 +297,70 @@ export async function extractReferenceDescriptorsFromUrl(imageUrl) {
     // Bỏ qua nếu canvas lỗi
   }
 
+  if (descriptors.length > 0) {
+    profileDescriptorCache.set(imageUrl, descriptors);
+  }
   return descriptors;
+}
+
+/**
+ * Tải danh sách vector khuôn mặt chuẩn 128-D đã đăng ký của thí sinh từ DB (/auth/me)
+ * và trích xuất bổ sung từ ảnh hồ sơ (ảnh gốc + ảnh lật ngang) để đối chiếu chính xác
+ * cả khi Check-in vào phòng thi và trong suốt quá trình giám sát làm bài.
+ */
+export async function loadStudentProfileDescriptors({ token, user } = {}) {
+  let resolvedUser = user || null;
+  if (token) {
+    try {
+      const meData = await apiRequest('/auth/me', { token });
+      if (meData?.user) {
+        resolvedUser = meData.user;
+      }
+    } catch {
+      // Dự phòng dùng user truyền vào nếu mất kết nối tạm thời
+    }
+  }
+
+  const descriptors = [];
+  const rawEmb = resolvedUser?.face_embedding;
+  if (rawEmb) {
+    try {
+      const parsed = typeof rawEmb === 'string' ? JSON.parse(rawEmb) : rawEmb;
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 128 && typeof parsed[0] === 'number') {
+          descriptors.push(parsed);
+        } else if (Array.isArray(parsed[0])) {
+          parsed.forEach((vec) => {
+            if (Array.isArray(vec) && vec.length === 128) descriptors.push(vec);
+          });
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  const profileImageUrl = resolvedUser?.profile_image_url || '';
+  if (profileImageUrl) {
+    try {
+      const fromUrl = await extractReferenceDescriptorsFromUrl(profileImageUrl);
+      if (Array.isArray(fromUrl)) {
+        fromUrl.forEach((vec) => {
+          if (Array.isArray(vec) && vec.length === 128) {
+            descriptors.push(vec);
+          }
+        });
+      }
+    } catch {
+      // ignore URL extract error if face_embedding already exists
+    }
+  }
+
+  return {
+    descriptors,
+    profileImageUrl,
+    hasProfile: descriptors.length > 0
+  };
 }
 
 /**

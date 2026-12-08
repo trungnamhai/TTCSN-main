@@ -51,6 +51,54 @@ export function captureFrameFromVideo(videoElement, maxDim = 640, quality = 0.82
 }
 
 /**
+ * Nén khung hình webcam bất đồng bộ sang JPEG binary (ArrayBuffer) để truyền live stream
+ * mượt mà 15-20 FPS (giảm 33% băng thông so với Base64 và không chặn luồng UI chính).
+ */
+export function captureLiveFrameBuffer(videoElement, maxWidth = 400, quality = 0.56) {
+  return new Promise((resolve) => {
+    if (!videoElement || videoElement.readyState < 2 || !videoElement.videoWidth) {
+      resolve(null);
+      return;
+    }
+    const vw = videoElement.videoWidth || 640;
+    const vh = videoElement.videoHeight || 480;
+    const scale = Math.min(1, maxWidth / Math.max(vw, 1));
+    const targetW = Math.max(1, Math.round(vw * scale));
+    const targetH = Math.max(1, Math.round(vh * scale));
+
+    if (!sharedLiveCanvas) {
+      sharedLiveCanvas = document.createElement('canvas');
+    }
+    if (sharedLiveCanvas.width !== targetW || sharedLiveCanvas.height !== targetH) {
+      sharedLiveCanvas.width = targetW;
+      sharedLiveCanvas.height = targetH;
+    }
+    const ctx = sharedLiveCanvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      resolve(null);
+      return;
+    }
+    ctx.drawImage(videoElement, 0, 0, targetW, targetH);
+
+    if (typeof sharedLiveCanvas.toBlob === 'function') {
+      sharedLiveCanvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(null);
+            return;
+          }
+          blob.arrayBuffer().then(resolve).catch(() => resolve(null));
+        },
+        'image/jpeg',
+        quality
+      );
+    } else {
+      resolve(sharedLiveCanvas.toDataURL('image/jpeg', quality));
+    }
+  });
+}
+
+/**
  * Tạo bản sao khung hình tĩnh dạng canvas gọn nhẹ (<= maxDim) từ <video> hoặc <img>
  * để chạy AI phân tích khuôn mặt nhanh mà không bị ảnh hưởng khi pause/stop camera.
  */

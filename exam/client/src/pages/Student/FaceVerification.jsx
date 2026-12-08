@@ -2,7 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../services/api';
 import { socket } from '../../services/socket';
 import { captureFrameFromVideo, captureDownscaledCanvas, analyzeRealFrame } from '../../services/vision';
-import { loadFaceModels, extractFaceDescriptor } from '../../services/faceRecognition';
+import {
+  loadFaceModels,
+  extractFaceDescriptor,
+  loadStudentProfileDescriptors,
+  euclideanDistance128,
+  distanceToSimilarity,
+  estimateHeadPose,
+  FACE_MATCH_THRESHOLD
+} from '../../services/faceRecognition';
 import './FaceVerification.css';
 
 export default function FaceVerification({ authData, onVerifiedSuccess, onBack }) {
@@ -14,6 +22,8 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
   const fileInputRef = useRef(null);
   const micBarRef = useRef(null);
   const micPausedRef = useRef(false);
+  const profileRefDescriptorsRef = useRef([]);
+  const profileLoadPromiseRef = useRef(null);
 
   // Trạng thái thiết bị phần cứng
   const [cameraReady, setCameraReady] = useState(false);
@@ -157,9 +167,23 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
   useEffect(() => {
     initMedia();
-    // Tải sẵn mô hình FaceAPI 128-D ở nền ngay khi vào trang Check-in
-    // để lúc thí sinh bấm "Chụp ảnh từ Camera" không bị đơ/lag chờ tải model
-    loadFaceModels().catch(() => {});
+    // Tải sẵn mô hình FaceAPI 128-D và vector khuôn mặt hồ sơ đã đăng ký từ DB ở nền
+    // để lúc thí sinh bấm "Chụp ảnh từ Camera" đối chiếu tức thì, không cho phép người lạ check-in
+    profileLoadPromiseRef.current = (async () => {
+      try {
+        await loadFaceModels();
+        const res = await loadStudentProfileDescriptors({
+          token: authData?.token,
+          user: student
+        });
+        if (Array.isArray(res?.descriptors) && res.descriptors.length > 0) {
+          profileRefDescriptorsRef.current = res.descriptors;
+        }
+        return res?.descriptors || [];
+      } catch {
+        return [];
+      }
+    })();
 
     return () => {
       if (animFrameRef.current) {
@@ -172,14 +196,31 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [initMedia]);
+  }, [initMedia, authData?.token]);
 
   useEffect(() => {
     micPausedRef.current = Boolean(capturedPhoto) || checkinStage !== 'PREPARING';
   }, [capturedPhoto, checkinStage]);
 
-  // Hàm phân tích khuôn mặt nhanh (chỉ chạy FaceAPI 1 lượt trên canvas <= 480px, không chạy COCO-SSD nặng)
+  // Hàm phân tích & đối chiếu khuôn mặt check-in với ảnh hồ sơ gốc đã đăng ký trong hệ thống
   const analyzeCheckinCanvas = useCallback(async (frozenCanvas, photoBase64) => {
+    let refDescriptors = profileRefDescriptorsRef.current;
+    if (!Array.isArray(refDescriptors) || refDescriptors.length === 0) {
+      if (profileLoadPromiseRef.current) {
+        refDescriptors = await profileLoadPromiseRef.current;
+      }
+      if (!Array.isArray(refDescriptors) || refDescriptors.length === 0) {
+        const loaded = await loadStudentProfileDescriptors({
+          token: authData?.token,
+          user: student
+        });
+        refDescriptors = loaded?.descriptors || [];
+        if (refDescriptors.length > 0) {
+          profileRefDescriptorsRef.current = refDescriptors;
+        }
+      }
+    }
+
     try {
       let ext = await extractFaceDescriptor(frozenCanvas, { inputSize: 224, scoreThreshold: 0.4 });
       if (ext.faceCount === 0 || !ext.descriptor) {
@@ -210,27 +251,73 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
         return;
       }
 
-      if (ext.descriptor) {
-        try {
-          sessionStorage.setItem('examguard_ref_signature', JSON.stringify(ext.descriptor));
-          sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
-        } catch {
-          // ignore storage quota errors
-        }
+      const pose = estimateHeadPose(ext.landmarks);
+      if (pose.isTurnedAway) {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: 1,
+          violation_type: 'LOOKING_AWAY',
+          message: 'Vui lòng nhìn thẳng vào camera và chụp lại! Khuôn mặt đang quay nghiêng nên không thể xác thực.',
+          boxes: ext.boxes || []
+        });
+        return;
+      }
+
+      if (!Array.isArray(refDescriptors) || refDescriptors.length === 0) {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: 1,
+          violation_type: 'NO_PROFILE_FACE',
+          message: 'Tài khoản chưa có dữ liệu ảnh khuôn mặt hồ sơ hợp lệ. Vui lòng quay lại Bảng điều khiển để cập nhật ảnh hồ sơ trước khi vào thi.',
+          boxes: ext.boxes || []
+        });
+        return;
+      }
+
+      let minDistance = Infinity;
+      for (const refVec of refDescriptors) {
+        const dist = euclideanDistance128(ext.descriptor, refVec);
+        if (dist < minDistance) minDistance = dist;
+      }
+      const similarity = distanceToSimilarity(minDistance);
+
+      if (minDistance > FACE_MATCH_THRESHOLD) {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: 1,
+          euclidean_distance: Number(minDistance.toFixed(3)),
+          similarity,
+          violation_type: 'FACE_MISMATCH',
+          message: `Cảnh báo: KHÔNG ĐÚNG KHUÔN MẶT đã đăng ký trong hồ sơ! (Khớp: ${similarity}%). Không thể check-in bằng khuôn mặt người khác.`,
+          boxes: ext.boxes || []
+        });
+        return;
+      }
+
+      // Lưu bộ vector hồ sơ chuẩn của thí sinh (KHÔNG ghi đè bằng ảnh chụp tạm) để ExamRoom đối chiếu liên tục
+      try {
+        sessionStorage.setItem('examguard_ref_signature', JSON.stringify(refDescriptors));
+        sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
+      } catch {
+        // ignore storage quota errors
       }
 
       setVerifyResult({
         status: 'OK',
         verified: true,
         face_count: 1,
-        euclidean_distance: 0.2,
-        faceSignature: ext.descriptor || null,
-        message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
+        euclidean_distance: Number(minDistance.toFixed(3)),
+        similarity,
+        faceSignature: refDescriptors,
+        message: `Xác thực đúng khuôn mặt thí sinh theo ảnh hồ sơ (Độ tương đồng: ${similarity}%). Sẵn sàng gửi yêu cầu check-in.`,
         boxes: ext.boxes || []
       });
     } catch {
-      // Dự phòng nếu FaceAPI không khả dụng trên thiết bị
-      const analysis = await analyzeRealFrame(frozenCanvas);
+      // Dự phòng nếu FaceAPI gặp lỗi tạm thời: vẫn bắt buộc truyền refDescriptors để đối chiếu
+      const analysis = await analyzeRealFrame(frozenCanvas, refDescriptors);
       if (analysis.status === 'VIOLATION') {
         setVerifyResult({
           status: 'VIOLATION',
@@ -241,9 +328,10 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
           boxes: analysis.boxes || []
         });
       } else {
-        if (analysis.faceSignature) {
+        const sigToStore = refDescriptors.length > 0 ? refDescriptors : analysis.faceSignature;
+        if (sigToStore) {
           try {
-            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
+            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(sigToStore));
             sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
           } catch {}
         }
@@ -252,13 +340,13 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
           verified: true,
           face_count: 1,
           euclidean_distance: analysis.euclideanDistance || 0.22,
-          faceSignature: analysis.faceSignature || null,
+          faceSignature: sigToStore || null,
           message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
           boxes: analysis.boxes || []
         });
       }
     }
-  }, []);
+  }, [authData?.token, student]);
 
   useEffect(() => {
     if (!capturedPhoto && checkinStage === 'PREPARING' && streamRef.current && videoRef.current) {

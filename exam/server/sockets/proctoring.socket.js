@@ -57,7 +57,7 @@ module.exports = function setupProctoringSocket(io) {
 
     socket.on('student:camera_heartbeat', (payload) => {
       if (user.role_name !== 'STUDENT') return;
-      io.to('TEACHERS').emit('proctoring:live_heartbeat', {
+      io.to('TEACHERS').volatile.emit('proctoring:live_heartbeat', {
         ...payload,
         studentCode: user.username,
         fullName: user.full_name || payload?.fullName || user.username,
