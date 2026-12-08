@@ -19,19 +19,150 @@ import { detectPhonesInFrame } from './objectDetection';
 
 // Canvas tái sử dụng để nén thumbnail camera mượt mà, không tốn RAM và không lag
 let sharedLiveCanvas = null;
+let sharedCaptureCanvas = null;
 let isYoloAnalyzing = false;
 let yoloOfflineUntil = 0;
 
-export function captureFrameFromVideo(videoElement) {
+/**
+ * Chụp khung hình từ video đã thu nhỏ hợp lý (mặc định tối đa 640px)
+ * Giúp giảm mạnh độ trễ toDataURL và dung lượng ảnh gửi lên server.
+ */
+export function captureFrameFromVideo(videoElement, maxDim = 640, quality = 0.82) {
   if (!videoElement || videoElement.readyState < 2) {
     return null;
   }
+  const vw = videoElement.videoWidth || 640;
+  const vh = videoElement.videoHeight || 480;
+  const scale = Math.min(1, maxDim / Math.max(vw, vh, 1));
+  const targetW = Math.max(1, Math.round(vw * scale));
+  const targetH = Math.max(1, Math.round(vh * scale));
+
+  if (!sharedCaptureCanvas) {
+    sharedCaptureCanvas = document.createElement('canvas');
+  }
+  if (sharedCaptureCanvas.width !== targetW || sharedCaptureCanvas.height !== targetH) {
+    sharedCaptureCanvas.width = targetW;
+    sharedCaptureCanvas.height = targetH;
+  }
+  const ctx = sharedCaptureCanvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(videoElement, 0, 0, targetW, targetH);
+  return sharedCaptureCanvas.toDataURL('image/jpeg', quality);
+}
+
+/**
+ * Tạo bản sao khung hình tĩnh dạng canvas gọn nhẹ (<= maxDim) từ <video> hoặc <img>
+ * để chạy AI phân tích khuôn mặt nhanh mà không bị ảnh hưởng khi pause/stop camera.
+ */
+export function captureDownscaledCanvas(mediaElement, maxDim = 480) {
+  if (!mediaElement || typeof document === 'undefined') return null;
+  let origW = 0;
+  let origH = 0;
+  if (typeof HTMLVideoElement !== 'undefined' && mediaElement instanceof HTMLVideoElement) {
+    if (mediaElement.readyState < 2 || mediaElement.videoWidth === 0) return null;
+    origW = mediaElement.videoWidth;
+    origH = mediaElement.videoHeight;
+  } else if (typeof HTMLImageElement !== 'undefined' && mediaElement instanceof HTMLImageElement) {
+    origW = mediaElement.naturalWidth || mediaElement.width || 0;
+    origH = mediaElement.naturalHeight || mediaElement.height || 0;
+  } else if (typeof HTMLCanvasElement !== 'undefined' && mediaElement instanceof HTMLCanvasElement) {
+    origW = mediaElement.width;
+    origH = mediaElement.height;
+  }
+  if (!origW || !origH) return null;
+
+  const scale = Math.min(1, maxDim / Math.max(origW, origH, 1));
+  const tw = Math.max(1, Math.round(origW * scale));
+  const th = Math.max(1, Math.round(origH * scale));
   const canvas = document.createElement('canvas');
-  canvas.width = videoElement.videoWidth || 640;
-  canvas.height = videoElement.videoHeight || 480;
+  canvas.width = tw;
+  canvas.height = th;
   const ctx = canvas.getContext('2d');
-  ctx.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.85);
+  if (!ctx) return null;
+  ctx.drawImage(mediaElement, 0, 0, tw, th);
+  return canvas;
+}
+
+/**
+ * Quy đổi toàn bộ khung nhận diện khuôn mặt + điện thoại + vật thể nghi vấn
+ * sang tọa độ chuẩn hóa [0..1] để hiển thị chính xác trên màn hình giám sát của giảng viên
+ * (tương thích mọi kích thước thẻ camera & modal phóng to).
+ */
+function buildNormalizedDetections(rt, phoneVal, frameW, frameH) {
+  const safeW = Math.max(1, Number(frameW) || 640);
+  const safeH = Math.max(1, Number(frameH) || 480);
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const list = [];
+
+  if (rt && Array.isArray(rt.boxes) && rt.boxes.length > 0) {
+    const isOk = rt.status === 'match';
+    const isTurned = rt.status === 'turned_away';
+    const status = isOk ? 'ok' : isTurned ? 'warn' : 'danger';
+
+    rt.boxes.forEach((b, idx) => {
+      let label = 'Thí sinh';
+      if (rt.status === 'multiple_faces') {
+        label = `Người #${idx + 1} (Nhiều người)`;
+      } else if (isOk) {
+        label = typeof rt.similarity === 'number'
+          ? `Đúng thí sinh · ${rt.similarity}%`
+          : 'Thí sinh hợp lệ';
+      } else if (isTurned) {
+        label = 'Quay mặt khỏi camera';
+      } else if (rt.status === 'mismatch') {
+        label = typeof rt.similarity === 'number'
+          ? `SAI KHUÔN MẶT · ${rt.similarity}%`
+          : 'SAI KHUÔN MẶT';
+      }
+
+      list.push({
+        kind: 'face',
+        status,
+        label,
+        confidence: typeof rt.similarity === 'number' ? rt.similarity : null,
+        x: Number(clamp01(b.x / safeW).toFixed(4)),
+        y: Number(clamp01(b.y / safeH).toFixed(4)),
+        w: Number(clamp01(b.width / safeW).toFixed(4)),
+        h: Number(clamp01(b.height / safeH).toFixed(4))
+      });
+    });
+  }
+
+  if (phoneVal && Array.isArray(phoneVal.phones) && phoneVal.phones.length > 0) {
+    phoneVal.phones.forEach((p) => {
+      const [bx, by, bw, bh] = p.bbox || [0, 0, 0, 0];
+      if (bw <= 0 || bh <= 0) return;
+      list.push({
+        kind: 'phone',
+        status: 'danger',
+        label: `ĐIỆN THOẠI · ${p.confidence || Math.round((p.score || 0) * 100)}%`,
+        confidence: p.confidence || Math.round((p.score || 0) * 100),
+        x: Number(clamp01(bx / safeW).toFixed(4)),
+        y: Number(clamp01(by / safeH).toFixed(4)),
+        w: Number(clamp01(bw / safeW).toFixed(4)),
+        h: Number(clamp01(bh / safeH).toFixed(4))
+      });
+    });
+  }
+
+  if (phoneVal && Array.isArray(phoneVal.objects) && phoneVal.objects.length > 0) {
+    phoneVal.objects.forEach((obj) => {
+      const [ox, oy, ow, oh] = obj.bbox || [0, 0, 0, 0];
+      if (ow <= 0 || oh <= 0) return;
+      list.push({
+        kind: 'object',
+        status: 'warn',
+        label: `${obj.label || obj.class || 'Vật thể'} · ${obj.confidence || Math.round((obj.score || 0) * 100)}%`,
+        confidence: obj.confidence || Math.round((obj.score || 0) * 100),
+        x: Number(clamp01(ox / safeW).toFixed(4)),
+        y: Number(clamp01(oy / safeH).toFixed(4)),
+        w: Number(clamp01(ow / safeW).toFixed(4)),
+        h: Number(clamp01(oh / safeH).toFixed(4))
+      });
+    });
+  }
+
+  return list;
 }
 
 /**
@@ -216,12 +347,6 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
     h = mediaElement.height || 480;
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(mediaElement, 0, 0, w, h);
-
   // 0. Ưu tiên nhận diện khuôn mặt 128-D Deep Learning trực tiếp trên trình duyệt (nhanh ~40ms, chuẩn xác cao)
   try {
     const refList = Array.isArray(referenceSignature)
@@ -233,17 +358,22 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
       : [];
 
     if (typeof HTMLVideoElement !== 'undefined' && mediaElement instanceof HTMLVideoElement) {
-      // Chạy song song đối chiếu khuôn mặt 128-D + phát hiện điện thoại COCO-SSD (~60ms)
+      // Chạy song song đối chiếu khuôn mặt 128-D + phát hiện điện thoại/vật thể (~60ms)
       const [rtRes, phoneRes] = await Promise.allSettled([
-        verifyVideoFrameRealtime(mediaElement, refList),
+        verifyVideoFrameRealtime(mediaElement, refList, {
+          alwaysExtractDescriptor: refList.length === 0
+        }),
         detectPhonesInFrame(mediaElement)
       ]);
 
+      const rt = rtRes.status === 'fulfilled' ? rtRes.value : null;
+      const ph = phoneRes.status === 'fulfilled' ? phoneRes.value : null;
+      const detections = buildNormalizedDetections(rt, ph, w, h);
+
       // Ưu tiên cao nhất: Phát hiện điện thoại trong phòng thi
-      if (phoneRes.status === 'fulfilled' && phoneRes.value?.phoneDetected) {
-        const ph = phoneRes.value;
+      if (ph?.phoneDetected) {
         return {
-          faceCount: rtRes.status === 'fulfilled' ? (rtRes.value?.faceCount ?? 1) : 1,
+          faceCount: rt?.faceCount ?? 1,
           status: 'VIOLATION',
           violationType: 'PHONE_DETECTED',
           verified: false,
@@ -257,12 +387,14 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
             label: p.label,
             confidence: p.confidence
           })),
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           phones: ph.phones,
-          aiModel: 'COCO-SSD MobileNetV2 + FaceAPI 128-D'
+          aiModel: `${ph.engine || 'COCO-SSD'} + FaceAPI 128-D`
         };
       }
 
-      const rt = rtRes.status === 'fulfilled' ? rtRes.value : null;
       if (rt?.status === 'no_face') {
         return {
           faceCount: 0,
@@ -272,10 +404,13 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           euclideanDistance: 1.0,
           message: rt.message,
           boxes: [],
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
-      if (rt.status === 'multiple_faces') {
+      if (rt?.status === 'multiple_faces') {
         return {
           faceCount: rt.faceCount,
           status: 'VIOLATION',
@@ -283,11 +418,14 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           verified: false,
           euclideanDistance: 0.9,
           message: rt.message,
-          boxes: [],
+          boxes: rt.boxes || [],
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
-      if (rt.status === 'turned_away') {
+      if (rt?.status === 'turned_away') {
         return {
           faceCount: 1,
           status: 'VIOLATION',
@@ -295,13 +433,16 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           verified: false,
           euclideanDistance: rt.distance,
           message: rt.message,
-          boxes: [],
+          boxes: rt.boxes || [],
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           liveSignature: rt.descriptor,
           faceSignature: rt.descriptor,
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
-      if (rt.status === 'mismatch') {
+      if (rt?.status === 'mismatch') {
         return {
           faceCount: 1,
           status: 'VIOLATION',
@@ -309,18 +450,17 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           verified: false,
           euclideanDistance: rt.distance,
           message: rt.message,
-          boxes: [],
+          boxes: rt.boxes || [],
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           liveSignature: rt.descriptor,
           faceSignature: rt.descriptor,
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
-      if (rt.status === 'match') {
-        let sig = rt.descriptor || null;
-        if (!sig) {
-          const ext = await extractFaceDescriptor(mediaElement, { inputSize: 224, scoreThreshold: 0.4 });
-          sig = ext.descriptor || null;
-        }
+      if (rt?.status === 'match') {
+        const sig = rt.descriptor || null;
         return {
           faceCount: 1,
           status: 'OK',
@@ -328,14 +468,17 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           verified: true,
           euclideanDistance: rt.distance ?? 0.2,
           message: rt.message,
-          boxes: [],
+          boxes: rt.boxes || [],
+          detections,
+          frameWidth: w,
+          frameHeight: h,
           liveSignature: sig,
           faceSignature: sig,
           aiModel: 'FaceAPI 128-D ResNet'
         };
       }
     } else {
-      const ext = await extractFaceDescriptor(mediaElement, { inputSize: 320, scoreThreshold: 0.38 });
+      const ext = await extractFaceDescriptor(mediaElement, { inputSize: 224, scoreThreshold: 0.38 });
       if (ext.faceCount === 0) {
         return {
           faceCount: 0,
@@ -343,7 +486,8 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           violationType: 'NO_FACE',
           verified: false,
           message: 'Không phát hiện khuôn mặt trong ảnh.',
-          boxes: []
+          boxes: [],
+          detections: []
         };
       }
       if (ext.faceCount >= 2) {
@@ -353,7 +497,8 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
           violationType: 'MULTIPLE_FACES',
           verified: false,
           message: `Phát hiện ${ext.faceCount} khuôn mặt trong ảnh.`,
-          boxes: []
+          boxes: ext.boxes || [],
+          detections: []
         };
       }
       if (refList.length > 0 && ext.descriptor) {
@@ -371,7 +516,8 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
             verified: false,
             euclideanDistance: minDist,
             message: `Khuôn mặt không khớp với ảnh hồ sơ (Độ tương đồng: ${sim}%).`,
-            boxes: [],
+            boxes: ext.boxes || [],
+            detections: [],
             liveSignature: ext.descriptor,
             faceSignature: ext.descriptor
           };
@@ -384,13 +530,21 @@ export async function analyzeRealFrame(mediaElement, referenceSignature = null) 
         verified: true,
         euclideanDistance: 0.2,
         message: '✓ Xác thực 1 khuôn mặt hợp lệ (128-D).',
-        boxes: [],
+        boxes: ext.boxes || [],
+        detections: [],
         faceSignature: ext.descriptor
       };
     }
   } catch (faceApiErr) {
     console.warn('FaceAPI 128-D tạm thời không khả dụng, chuyển sang dự phòng:', faceApiErr?.message);
   }
+
+  // Chỉ khởi tạo canvas dự phòng khi FaceAPI 128-D không khả dụng (tránh tốn RAM/GPU vô ích ở mỗi khung hình)
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(mediaElement, 0, 0, w, h);
 
   // 1. Phân tích AI bằng mô hình YOLOv8 Deep Learning (có cooldown 60s nếu service offline để không gây lag)
   if (!isYoloAnalyzing && Date.now() > yoloOfflineUntil) {

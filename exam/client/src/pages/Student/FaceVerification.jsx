@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../services/api';
 import { socket } from '../../services/socket';
-import { captureFrameFromVideo, analyzeRealFrame } from '../../services/vision';
+import { captureFrameFromVideo, captureDownscaledCanvas, analyzeRealFrame } from '../../services/vision';
+import { loadFaceModels, extractFaceDescriptor } from '../../services/faceRecognition';
 import './FaceVerification.css';
 
 export default function FaceVerification({ authData, onVerifiedSuccess, onBack }) {
@@ -11,15 +12,17 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
   const animFrameRef = useRef(null);
   const pollTimerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const micBarRef = useRef(null);
+  const micPausedRef = useRef(false);
 
   // Trạng thái thiết bị phần cứng
   const [cameraReady, setCameraReady] = useState(false);
   const [micReady, setMicReady] = useState(false);
-  const [micVolume, setMicVolume] = useState(0); // 0 to 100
   const [deviceError, setDeviceError] = useState('');
 
   // Ảnh chụp xác thực
   const [capturedPhoto, setCapturedPhoto] = useState(null);
+  const [analyzingPhoto, setAnalyzingPhoto] = useState(false);
 
   // Trạng thái quy trình Check-in & Duyệt:
   // 'PREPARING' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED'
@@ -45,34 +48,31 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
       let stream = null;
       try {
+        // Dùng độ phân giải chuẩn 640x480 @ 30fps để camera mượt, giảm 75% tải CPU/GPU khi chụp ảnh & chạy AI
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            width: { ideal: 1920, min: 1280 },
-            height: { ideal: 1080, min: 720 },
+            width: { ideal: 640, max: 1280 },
+            height: { ideal: 480, max: 720 },
             facingMode: 'user',
-            frameRate: { ideal: 60, min: 30 }
+            frameRate: { ideal: 30, max: 30 }
           },
           audio: true
         });
       } catch (mediaErr) {
-        // Fallback: nếu mic bị từ chối hoặc lỗi đa thiết bị trên điện thoại, chỉ mở camera Full HD
+        // Fallback: nếu mic bị từ chối hoặc lỗi đa thiết bị trên điện thoại, chỉ mở camera
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
-              width: { ideal: 1920, min: 1280 },
-              height: { ideal: 1080, min: 720 },
-              frameRate: { ideal: 60, min: 30 }
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+              frameRate: { ideal: 30 }
             },
             audio: false
           });
         } catch {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: 'user',
-              width: { ideal: 1280 },
-              height: { ideal: 720 }
-            },
+            video: { facingMode: 'user' },
             audio: false
           });
         }
@@ -108,20 +108,28 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
           source.connect(analyser);
 
           const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          let lastMeterUpdate = 0;
 
-          const checkVolume = () => {
+          // Cập nhật trực tiếp thanh VU meter qua DOM ref (~12 FPS), loại bỏ hoàn toàn 60 lần setState/giây gây lag React
+          const checkVolume = (ts) => {
             if (!streamRef.current) return;
-            analyser.getByteFrequencyData(dataArray);
-            let sum = 0;
-            for (let i = 0; i < dataArray.length; i++) {
-              sum += dataArray[i];
+            if (!micPausedRef.current && ts - lastMeterUpdate >= 80) {
+              lastMeterUpdate = ts;
+              analyser.getByteFrequencyData(dataArray);
+              let sum = 0;
+              for (let i = 0; i < dataArray.length; i++) {
+                sum += dataArray[i];
+              }
+              const avg = sum / dataArray.length;
+              const pct = Math.max(6, Math.min(100, Math.round((avg / 128) * 100)));
+              if (micBarRef.current) {
+                micBarRef.current.style.width = `${pct}%`;
+              }
             }
-            const avg = sum / dataArray.length;
-            setMicVolume(Math.min(100, Math.round((avg / 128) * 100)));
             animFrameRef.current = requestAnimationFrame(checkVolume);
           };
 
-          checkVolume();
+          animFrameRef.current = requestAnimationFrame(checkVolume);
           setMicReady(true);
         } else {
           setMicReady(false);
@@ -149,6 +157,9 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
   useEffect(() => {
     initMedia();
+    // Tải sẵn mô hình FaceAPI 128-D ở nền ngay khi vào trang Check-in
+    // để lúc thí sinh bấm "Chụp ảnh từ Camera" không bị đơ/lag chờ tải model
+    loadFaceModels().catch(() => {});
 
     return () => {
       if (animFrameRef.current) {
@@ -164,6 +175,92 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
   }, [initMedia]);
 
   useEffect(() => {
+    micPausedRef.current = Boolean(capturedPhoto) || checkinStage !== 'PREPARING';
+  }, [capturedPhoto, checkinStage]);
+
+  // Hàm phân tích khuôn mặt nhanh (chỉ chạy FaceAPI 1 lượt trên canvas <= 480px, không chạy COCO-SSD nặng)
+  const analyzeCheckinCanvas = useCallback(async (frozenCanvas, photoBase64) => {
+    try {
+      let ext = await extractFaceDescriptor(frozenCanvas, { inputSize: 224, scoreThreshold: 0.4 });
+      if (ext.faceCount === 0 || !ext.descriptor) {
+        ext = await extractFaceDescriptor(frozenCanvas, { inputSize: 320, scoreThreshold: 0.35 });
+      }
+
+      if (ext.faceCount === 0) {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: 0,
+          violation_type: 'NO_FACE',
+          message: 'Không phát hiện khuôn mặt trong ảnh. Vui lòng ngồi ngay ngắn, đủ ánh sáng và chụp lại.',
+          boxes: []
+        });
+        return;
+      }
+
+      if (ext.faceCount >= 2) {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: ext.faceCount,
+          violation_type: 'MULTIPLE_FACES',
+          message: `Phát hiện ${ext.faceCount} khuôn mặt trong khung hình. Quy chế chỉ cho phép 1 thí sinh duy nhất.`,
+          boxes: ext.boxes || []
+        });
+        return;
+      }
+
+      if (ext.descriptor) {
+        try {
+          sessionStorage.setItem('examguard_ref_signature', JSON.stringify(ext.descriptor));
+          sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+
+      setVerifyResult({
+        status: 'OK',
+        verified: true,
+        face_count: 1,
+        euclidean_distance: 0.2,
+        faceSignature: ext.descriptor || null,
+        message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
+        boxes: ext.boxes || []
+      });
+    } catch {
+      // Dự phòng nếu FaceAPI không khả dụng trên thiết bị
+      const analysis = await analyzeRealFrame(frozenCanvas);
+      if (analysis.status === 'VIOLATION') {
+        setVerifyResult({
+          status: 'VIOLATION',
+          verified: false,
+          face_count: analysis.faceCount,
+          violation_type: analysis.violationType,
+          message: analysis.message,
+          boxes: analysis.boxes || []
+        });
+      } else {
+        if (analysis.faceSignature) {
+          try {
+            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
+            sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
+          } catch {}
+        }
+        setVerifyResult({
+          status: 'OK',
+          verified: true,
+          face_count: 1,
+          euclidean_distance: analysis.euclideanDistance || 0.22,
+          faceSignature: analysis.faceSignature || null,
+          message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
+          boxes: analysis.boxes || []
+        });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
     if (!capturedPhoto && checkinStage === 'PREPARING' && streamRef.current && videoRef.current) {
       if (videoRef.current.srcObject !== streamRef.current) {
         videoRef.current.srcObject = streamRef.current;
@@ -172,14 +269,15 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
     }
   }, [capturedPhoto, checkinStage, cameraReady]);
 
-  // 2. Chụp ảnh từ Camera thật và phân tích nhận diện khuôn mặt
+  // 2. Chụp ảnh từ Camera thật và phân tích nhận diện khuôn mặt siêu mượt
   const handleSnapPhoto = async () => {
-    if (!videoRef.current || !cameraReady) return;
+    if (!videoRef.current || !cameraReady || analyzingPhoto) return;
     setDeviceError('');
-    const photoBase64 = captureFrameFromVideo(videoRef.current);
-    if (!photoBase64) return;
+    const photoBase64 = captureFrameFromVideo(videoRef.current, 640, 0.82);
+    const frozenCanvas = captureDownscaledCanvas(videoRef.current, 480);
+    if (!photoBase64 || !frozenCanvas) return;
 
-    // Tạm dừng video để đóng băng ảnh tĩnh rõ ràng như chụp ảnh
+    // Tạm dừng video để đóng băng ảnh tĩnh rõ ràng ngay lập tức
     try {
       if (videoRef.current) videoRef.current.pause();
     } catch {
@@ -187,46 +285,27 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
     }
 
     setCapturedPhoto(photoBase64);
+    setVerifyResult(null);
     setCheckinStage('PREPARING');
+    setAnalyzingPhoto(true);
 
-    // Phân tích nhận diện khuôn mặt thật từ luồng video
-    const analysis = await analyzeRealFrame(videoRef.current);
-    if (analysis.status === 'VIOLATION') {
-      setVerifyResult({
-        status: 'VIOLATION',
-        verified: false,
-        face_count: analysis.faceCount,
-        violation_type: analysis.violationType,
-        message: analysis.message,
-        boxes: analysis.boxes || []
-      });
-    } else {
-      if (analysis.faceSignature) {
-        sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
-        sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
-      }
-      setVerifyResult({
-        status: 'OK',
-        verified: true,
-        face_count: 1,
-        euclidean_distance: analysis.euclideanDistance || 0.22,
-        faceSignature: analysis.faceSignature || null,
-        message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
-        boxes: analysis.boxes || []
-      });
+    // Nhường 1 khung hình cho trình duyệt vẽ ảnh vừa chụp ngay tức thì trước khi chạy AI
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    try {
+      await analyzeCheckinCanvas(frozenCanvas, photoBase64);
+    } finally {
+      setAnalyzingPhoto(false);
     }
   };
 
   // 2b. Chụp ảnh tĩnh bằng Camera điện thoại (Native camera shutter)
   const handleFileCapture = (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || analyzingPhoto) return;
 
     const reader = new FileReader();
-    reader.onload = async (event) => {
-      const photoBase64 = event.target.result;
-      setCapturedPhoto(photoBase64);
-      setCheckinStage('PREPARING');
+    reader.onload = (event) => {
+      const rawBase64 = event.target.result;
 
       // Tạm dừng video camera nếu đang chạy
       try {
@@ -237,33 +316,23 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
       const img = new Image();
       img.onload = async () => {
-        const analysis = await analyzeRealFrame(img);
-        if (analysis.status === 'VIOLATION') {
-          setVerifyResult({
-            status: 'VIOLATION',
-            verified: false,
-            face_count: analysis.faceCount,
-            violation_type: analysis.violationType,
-            message: analysis.message,
-            boxes: analysis.boxes || []
-          });
-        } else {
-          if (analysis.faceSignature) {
-            sessionStorage.setItem('examguard_ref_signature', JSON.stringify(analysis.faceSignature));
-            sessionStorage.setItem('examguard_ref_snapshot', photoBase64);
-          }
-          setVerifyResult({
-            status: 'OK',
-            verified: true,
-            face_count: 1,
-            euclidean_distance: analysis.euclideanDistance || 0.22,
-            faceSignature: analysis.faceSignature || null,
-            message: 'Nhận diện khuôn mặt thí sinh hợp lệ. Sẵn sàng gửi yêu cầu check-in',
-            boxes: analysis.boxes || []
-          });
+        const previewCanvas = captureDownscaledCanvas(img, 640);
+        const photoBase64 = previewCanvas ? previewCanvas.toDataURL('image/jpeg', 0.82) : rawBase64;
+        const analysisCanvas = captureDownscaledCanvas(img, 480) || previewCanvas || img;
+
+        setCapturedPhoto(photoBase64);
+        setVerifyResult(null);
+        setCheckinStage('PREPARING');
+        setAnalyzingPhoto(true);
+
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        try {
+          await analyzeCheckinCanvas(analysisCanvas, photoBase64);
+        } finally {
+          setAnalyzingPhoto(false);
         }
       };
-      img.src = photoBase64;
+      img.src = rawBase64;
     };
     reader.readAsDataURL(file);
   };
@@ -646,8 +715,8 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
                   <span className="eg-hw-label">
                     Microphone: <strong>{micReady ? 'Hoạt động' : 'Chưa nhận mic'}</strong>
                   </span>
-                  <div className="eg-mic-vu-meter" title={`Cường độ âm thanh: ${micVolume}%`}>
-                    <div className="eg-mic-vu-bar" style={{ width: `${Math.max(6, micVolume)}%` }} />
+                  <div className="eg-mic-vu-meter" title="Cường độ âm thanh Microphone">
+                    <div ref={micBarRef} className="eg-mic-vu-bar" style={{ width: '6%' }} />
                   </div>
                 </div>
               </div>
@@ -668,14 +737,14 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
                       type="button"
                       className="eg-primary-btn eg-btn-snap"
                       onClick={handleSnapPhoto}
-                      disabled={!cameraReady}
+                      disabled={!cameraReady || analyzingPhoto}
                       style={{ flex: 1, minWidth: '180px' }}
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                         <circle cx="12" cy="12" r="3" />
                         <path d="M4 8V6a2 2 0 0 1 2-2h3l2-2h6l2 2h3a2 2 0 0 1 2 2v2M4 12v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" />
                       </svg>
-                      Chụp ảnh từ Camera
+                      {analyzingPhoto ? 'Đang phân tích khuôn mặt...' : 'Chụp ảnh từ Camera'}
                     </button>
                     <button
                       type="button"

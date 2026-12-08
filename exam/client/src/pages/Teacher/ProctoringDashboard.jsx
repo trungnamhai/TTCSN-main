@@ -13,6 +13,7 @@ import ExamModal from '../../components/ExamModal';
 import DeleteExamModal from '../../components/DeleteExamModal';
 import SessionModal from '../../components/SessionModal';
 import CloseOrCancelSessionModal from '../../components/CloseOrCancelSessionModal';
+import DetectionOverlay from '../../components/DetectionOverlay';
 import './ProctoringDashboard.css';
 
 export default function ProctoringDashboard({ token, teacher, onLogout }) {
@@ -88,6 +89,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
   // Live Camera Proctoring state
   const [liveFeeds, setLiveFeeds] = useState({});
+  const [showDetectionBoxes, setShowDetectionBoxes] = useState(true);
   const [selectedLiveCamRaw, setSelectedLiveCam] = useState(null);
   const selectedLiveCam = selectedLiveCamRaw
     ? (liveFeeds[selectedLiveCamRaw.studentCode] || selectedLiveCamRaw)
@@ -1273,15 +1275,32 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   Chỉ hiển thị khung hình camera của thí sinh đang trực tuyến trong phòng thi. Khi thí sinh offline hoặc đã nộp bài, cửa sổ camera sẽ tự động đóng ngay lập tức.
                 </p>
               </div>
-              <button
-                type="button"
-                className="eg-btn-clear-panel"
-                onClick={handleClearLiveCameras}
-                disabled={Object.keys(liveFeeds).length === 0}
-                title="Làm sạch các khung hình camera hiện tại"
-              >
-                ↻ Làm sạch camera
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`eg-btn-clear-panel eg-btn-toggle-boxes ${showDetectionBoxes ? 'is-on' : ''}`}
+                  onClick={() => setShowDetectionBoxes((prev) => !prev)}
+                  title="Bật hoặc tắt khung khoanh nhận diện khuôn mặt và vật thể AI trên camera thí sinh"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+                    <path d="M4 16v2a2 2 0 0 0 2 2h2" />
+                    <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+                    <path d="M16 20h2a2 2 0 0 0 2-2v-2" />
+                    <rect x="8" y="8" width="8" height="8" rx="1" />
+                  </svg>
+                  {showDetectionBoxes ? 'Khung khoanh AI: Bật' : 'Khung khoanh AI: Tắt'}
+                </button>
+                <button
+                  type="button"
+                  className="eg-btn-clear-panel"
+                  onClick={handleClearLiveCameras}
+                  disabled={Object.keys(liveFeeds).length === 0}
+                  title="Làm sạch các khung hình camera hiện tại"
+                >
+                  ↻ Làm sạch camera
+                </button>
+              </div>
             </div>
 
             {Object.values(liveFeeds).length === 0 ? (
@@ -1304,7 +1323,17 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   >
                     <div className="eg-cam-card-media">
                       {feed.liveFrame ? (
-                        <img src={feed.liveFrame} alt={`Cam ${feed.studentCode}`} className="eg-cam-card-img" />
+                        <>
+                          <img src={feed.liveFrame} alt={`Cam ${feed.studentCode}`} className="eg-cam-card-img" />
+                          <DetectionOverlay
+                            detections={feed.detections}
+                            frameWidth={feed.frameWidth || 640}
+                            frameHeight={feed.frameHeight || 480}
+                            objectFit="cover"
+                            compact={true}
+                            enabled={showDetectionBoxes}
+                          />
+                        </>
                       ) : (
                         <div className="eg-cam-card-placeholder">
                           <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5">
@@ -1318,7 +1347,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                       <div className="eg-cam-top-badges">
                         <span className="eg-live-badge-red" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                           <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#fff', animation: 'pulse 1.2s infinite' }} />
-                          LIVE STREAM · {feed.fps || 60} FPS
+                          LIVE STREAM · {feed.fps || 6} FPS
                         </span>
                         {feed.sessionCode && (
                           <span className="eg-session-tag-badge">{feed.sessionCode}</span>
@@ -1332,10 +1361,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                           <span>Phát hiện nhiều người ({feed.faceCount || 2})</span>
                         ) : hasNoFace ? (
                           <span>Không có thí sinh trước camera</span>
+                        ) : feed.violationType === 'LOOKING_AWAY' ? (
+                          <span>Thí sinh đang quay mặt khỏi camera</span>
                         ) : feed.violationType === 'PHONE_DETECTED' ? (
-                          <span>Phát hiện dùng điện thoại (YOLOv8)</span>
+                          <span>Phát hiện dùng điện thoại (AI)</span>
                         ) : feed.violationType === 'MATERIAL_DETECTED' ? (
-                          <span>Phát hiện tài liệu / sách (YOLOv8)</span>
+                          <span>Phát hiện tài liệu / sách (AI)</span>
                         ) : (
                           <span>Khuôn mặt hợp lệ · 1 thí sinh</span>
                         )}
@@ -3244,15 +3275,49 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               </button>
             </div>
             <div className="eg-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ position: 'relative', background: '#0b2545', borderRadius: '4px', overflow: 'hidden', minHeight: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={{ position: 'relative', background: '#0b2545', borderRadius: '6px', overflow: 'hidden', minHeight: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 {selectedLiveCam.liveFrame ? (
-                  <img src={selectedLiveCam.liveFrame} alt="Live Cam" style={{ width: '100%', maxHeight: '420px', objectFit: 'contain' }} />
+                  <>
+                    <img
+                      src={selectedLiveCam.liveFrame}
+                      alt="Live Cam"
+                      style={{ width: '100%', maxHeight: '420px', objectFit: 'contain', display: 'block' }}
+                    />
+                    <DetectionOverlay
+                      detections={selectedLiveCam.detections}
+                      frameWidth={selectedLiveCam.frameWidth || 640}
+                      frameHeight={selectedLiveCam.frameHeight || 480}
+                      objectFit="contain"
+                      compact={false}
+                      enabled={showDetectionBoxes}
+                    />
+                  </>
                 ) : (
                   <span style={{ color: '#94a3b8' }}>Chưa có khung hình</span>
                 )}
-                <div style={{ position: 'absolute', top: '12px', left: '12px', background: '#dc2626', color: '#fff', padding: '3px 8px', fontSize: '11px', fontWeight: 700, borderRadius: '2px' }}>
+                <div style={{ position: 'absolute', top: '12px', left: '12px', zIndex: 3, background: '#dc2626', color: '#fff', padding: '3px 8px', fontSize: '11px', fontWeight: 700, borderRadius: '3px' }}>
                   ● LIVE WEBCAM FEED
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDetectionBoxes((prev) => !prev)}
+                  style={{
+                    position: 'absolute',
+                    top: '12px',
+                    right: '12px',
+                    zIndex: 3,
+                    background: showDetectionBoxes ? 'rgba(22, 163, 74, 0.92)' : 'rgba(15, 23, 42, 0.8)',
+                    color: '#fff',
+                    border: '1px solid rgba(255,255,255,0.28)',
+                    padding: '4px 9px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    borderRadius: '4px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {showDetectionBoxes ? 'Khung khoanh AI: Bật' : 'Khung khoanh AI: Tắt'}
+                </button>
               </div>
 
               <div className={`eg-dashboard-alert-banner ${selectedLiveCam.violationType ? 'is-error' : 'is-success'}`} style={{ margin: 0 }}>
@@ -3261,15 +3326,33 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                     ? 'Cảnh báo: Phát hiện khuôn mặt không phù hợp với thí sinh đã check-in ban đầu (Nghi vấn thi hộ)'
                     : selectedLiveCam.violationType === 'MULTIPLE_FACES'
                     ? 'Cảnh báo: Phát hiện nhiều người trong phòng thi cùng xuất hiện trước camera'
+                    : selectedLiveCam.violationType === 'LOOKING_AWAY'
+                    ? 'Cảnh báo: Thí sinh đang quay mặt khỏi màn hình camera'
                     : selectedLiveCam.violationType === 'PHONE_DETECTED'
-                    ? 'Cảnh báo (YOLOv8): Phát hiện thí sinh đang sử dụng điện thoại di động trong phòng thi'
+                    ? 'Cảnh báo (AI): Phát hiện thí sinh đang sử dụng điện thoại di động trong phòng thi'
                     : selectedLiveCam.violationType === 'MATERIAL_DETECTED'
-                    ? 'Cảnh báo (YOLOv8): Phát hiện tài liệu / sách nghi vấn trong phòng thi'
+                    ? 'Cảnh báo (AI): Phát hiện tài liệu / sách nghi vấn trong phòng thi'
                     : selectedLiveCam.violationType === 'NO_FACE'
                     ? 'Cảnh báo: Không có thí sinh trước màn hình hoặc camera bị che tối'
-                    : 'Trạng thái AI (YOLOv8): 1 thí sinh hợp lệ, không có thiết bị lạ'}
+                    : 'Trạng thái AI: 1 thí sinh hợp lệ, không có thiết bị lạ'}
                 </span>
               </div>
+
+              {Array.isArray(selectedLiveCam.detections) && selectedLiveCam.detections.length > 0 && (
+                <div className="eg-cam-detections-bar">
+                  <span className="eg-cam-detections-title">Đối tượng AI khoanh vùng:</span>
+                  <div className="eg-cam-detections-chips">
+                    {selectedLiveCam.detections.map((d, idx) => (
+                      <span
+                        key={`${d.kind}-${idx}`}
+                        className={`eg-cam-det-chip is-${d.status || 'ok'}`}
+                      >
+                        {d.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="eg-confirm-stats" style={{ margin: 0 }}>
                 <div className="eg-confirm-stat-line">

@@ -129,6 +129,7 @@ async function detectPhoneViaYolo(mediaElement, origW, origH) {
       engine: data.engine || 'YOLO26',
       phoneDetected: Boolean(data.phoneDetected),
       phones: Array.isArray(data.phones) ? data.phones : [],
+      objects: Array.isArray(data.objects) ? data.objects : [],
       maxConfidence: Number(data.maxConfidence || 0),
       inferenceMs: data.inferenceMs || null,
       message: data.message || ''
@@ -232,10 +233,33 @@ export async function detectPhonesInFrame(mediaElement) {
 
   const frameArea = Math.max(1, frameW * frameH);
   const phones = [];
+  const objects = [];
+  const PROHIBITED_OBJECT_LABELS = {
+    book: 'Sách / Tài liệu',
+    laptop: 'Thiết bị khác',
+    remote: 'Thiết bị lạ'
+  };
 
   for (const pred of predictions) {
     const cls = String(pred.class || '').toLowerCase();
     const score = Number(pred.score || 0);
+
+    // Ghi nhận thêm vật thể nghi vấn (sách/tài liệu, laptop phụ) để hiển thị khung khoanh cho giảng viên
+    if (PROHIBITED_OBJECT_LABELS[cls] && score >= 0.52) {
+      const [ox, oy, ow, oh] = pred.bbox;
+      const oAreaRatio = (ow * oh) / frameArea;
+      if (oAreaRatio >= 0.015 && oAreaRatio <= 0.65) {
+        objects.push({
+          class: cls,
+          label: PROHIBITED_OBJECT_LABELS[cls],
+          score,
+          confidence: Math.round(score * 100),
+          bbox: pred.bbox
+        });
+      }
+      continue;
+    }
+
     if (cls !== 'cell phone' || score < PHONE_MIN_SCORE) continue;
 
     const [bx, by, bw, bh] = pred.bbox;
@@ -271,6 +295,7 @@ export async function detectPhonesInFrame(mediaElement) {
     engine: 'COCO-SSD',
     phoneDetected: phones.length > 0,
     phones,
+    objects,
     maxConfidence,
     message:
       phones.length > 0

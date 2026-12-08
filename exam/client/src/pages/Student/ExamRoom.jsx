@@ -69,37 +69,21 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
         let stream = null;
         try {
+          // Dùng 640x480 @ 24fps để AI giám sát & truyền luồng về giảng viên mượt, không gây lag khi làm bài
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
-              width: { ideal: 1920, min: 1280 },
-              height: { ideal: 1080, min: 720 },
-              frameRate: { ideal: 60, min: 30 }
+              width: { ideal: 640, max: 1280 },
+              height: { ideal: 480, max: 720 },
+              frameRate: { ideal: 24, max: 30 }
             },
             audio: false
           });
         } catch {
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode: 'user',
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 60, min: 30 }
-              },
-              audio: false
-            });
-          } catch {
-            // Fallback cho thiết bị di động cấu hình cơ bản
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode: 'user',
-                width: { ideal: 640 },
-                height: { ideal: 480 }
-              },
-              audio: false
-            });
-          }
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
         }
 
         if (!active) {
@@ -355,6 +339,9 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     status: 'OK',
     violationType: null,
     faceCount: 1,
+    detections: [],
+    frameWidth: 640,
+    frameHeight: 480,
     message: 'Xác thực khuôn mặt thí sinh hợp lệ.'
   });
 
@@ -440,11 +427,11 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         }
       }
       if (isMounted) {
-        timerId = setTimeout(runAiStep, 1100);
+        timerId = setTimeout(runAiStep, 750);
       }
     };
 
-    timerId = setTimeout(runAiStep, 900);
+    timerId = setTimeout(runAiStep, 600);
 
     return () => {
       isMounted = false;
@@ -464,7 +451,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       if (timestamp - lastSent >= intervalTarget) {
         if (videoRef.current && videoRef.current.readyState >= 2) {
           try {
-            const liveThumb = captureLiveThumbnail(videoRef.current, 360, 0.65);
+            const liveThumb = captureLiveThumbnail(videoRef.current, 420, 0.68);
             const ai = latestAiResultRef.current || {};
             socket.emit('student:camera_heartbeat', {
               studentCode: student.username || student.studentCode || 'SV2026001',
@@ -474,6 +461,10 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
               faceStatus: ai.status || 'OK',
               violationType: ai.violationType || null,
               faceCount: ai.faceCount || 1,
+              detections: Array.isArray(ai.detections) ? ai.detections : [],
+              frameWidth: ai.frameWidth || videoRef.current.videoWidth || 640,
+              frameHeight: ai.frameHeight || videoRef.current.videoHeight || 480,
+              aiModel: ai.aiModel || '',
               message: ai.message || 'Đang phát camera trực tiếp',
               fps: 6,
               sentAt: Date.now()

@@ -12,10 +12,16 @@ export const HEAD_EYE_YAW_THRESHOLD = 0.42;
 let faceapiMod = null;
 let modelsLoaded = false;
 let modelsLoadingPromise = null;
+let faceScratchCanvas = null;
+
+export function isFaceModelsLoaded() {
+  return Boolean(modelsLoaded && faceapiMod);
+}
 
 /**
  * Tải động (lazy-load) thư viện @vladmandic/face-api và 3 mô hình AI 128-D
- * Chỉ tải khi thực sự mở camera — không làm lag lúc mới vào trang web
+ * Kèm 1 lượt warm-up nhẹ trên canvas 128x128 để biên dịch sẵn WebGL shader,
+ * giúp thao tác bấm chụp ảnh xác thực phản hồi tức thì không bị khựng.
  */
 export async function loadFaceModels() {
   if (modelsLoaded && faceapiMod) return true;
@@ -30,6 +36,22 @@ export async function loadFaceModels() {
       faceapiMod.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
       faceapiMod.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
     ]);
+
+    // Warm-up WebGL shader trên ảnh rỗng siêu nhỏ (~10ms) để lần chụp đầu tiên không bị khựng
+    try {
+      if (typeof document !== 'undefined') {
+        const dummy = document.createElement('canvas');
+        dummy.width = 128;
+        dummy.height = 128;
+        await faceapiMod.detectSingleFace(
+          dummy,
+          new faceapiMod.TinyFaceDetectorOptions({ inputSize: 128, scoreThreshold: 0.5 })
+        );
+      }
+    } catch {
+      // Bỏ qua nếu môi trường không hỗ trợ warm-up
+    }
+
     modelsLoaded = true;
     return true;
   })().catch((err) => {
@@ -38,6 +60,53 @@ export async function loadFaceModels() {
   });
 
   return modelsLoadingPromise;
+}
+
+/**
+ * Thu nhỏ nguồn ảnh/video quá lớn (> maxDim) vào canvas tái sử dụng để tăng tốc
+ * tải texture lên GPU WebGL khi trích xuất khuôn mặt.
+ */
+function prepareMediaForFaceApi(mediaElement, maxDim = 480) {
+  let origW = 0;
+  let origH = 0;
+  if (typeof HTMLVideoElement !== 'undefined' && mediaElement instanceof HTMLVideoElement) {
+    origW = mediaElement.videoWidth || 0;
+    origH = mediaElement.videoHeight || 0;
+  } else if (typeof HTMLImageElement !== 'undefined' && mediaElement instanceof HTMLImageElement) {
+    origW = mediaElement.naturalWidth || mediaElement.width || 0;
+    origH = mediaElement.naturalHeight || mediaElement.height || 0;
+  } else if (typeof HTMLCanvasElement !== 'undefined' && mediaElement instanceof HTMLCanvasElement) {
+    origW = mediaElement.width || 0;
+    origH = mediaElement.height || 0;
+  }
+
+  if (!origW || !origH || Math.max(origW, origH) <= maxDim || typeof document === 'undefined') {
+    return { input: mediaElement, scaleX: 1, scaleY: 1, origW, origH };
+  }
+
+  const ratio = maxDim / Math.max(origW, origH);
+  const tw = Math.max(1, Math.round(origW * ratio));
+  const th = Math.max(1, Math.round(origH * ratio));
+
+  if (!faceScratchCanvas) {
+    faceScratchCanvas = document.createElement('canvas');
+  }
+  if (faceScratchCanvas.width !== tw || faceScratchCanvas.height !== th) {
+    faceScratchCanvas.width = tw;
+    faceScratchCanvas.height = th;
+  }
+  const ctx = faceScratchCanvas.getContext('2d');
+  if (!ctx) {
+    return { input: mediaElement, scaleX: 1, scaleY: 1, origW, origH };
+  }
+  ctx.drawImage(mediaElement, 0, 0, tw, th);
+  return {
+    input: faceScratchCanvas,
+    scaleX: origW / tw,
+    scaleY: origH / th,
+    origW,
+    origH
+  };
 }
 
 /**
@@ -110,34 +179,66 @@ export function estimateHeadPose(landmarks) {
  */
 export async function extractFaceDescriptor(mediaElement, options = {}) {
   await loadFaceModels();
-  const inputSize = options.inputSize || 320;
+  const inputSize = options.inputSize || 224;
   const scoreThreshold = options.scoreThreshold || 0.4;
+  const maxDim = options.maxDim || 480;
 
   const faceapi = faceapiMod;
-  const detections = await faceapi
-    .detectAllFaces(
-      mediaElement,
-      new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold })
-    )
-    .withFaceLandmarks(false)
-    .withFaceDescriptors();
+  const { input, scaleX, scaleY } = prepareMediaForFaceApi(mediaElement, maxDim);
 
-  if (!detections || detections.length === 0) {
-    return { faceCount: 0, descriptor: null, box: null };
+  // Bước 1: Chỉ chạy TinyFaceDetector siêu nhẹ (~10-15ms) để kiểm tra số lượng mặt trước
+  // Nếu 0 mặt hoặc >= 2 mặt thì trả về ngay mà KHÔNG cần chạy 68-landmarks + ResNet 128-D nặng!
+  const rawDetections = await faceapi.detectAllFaces(
+    input,
+    new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold })
+  );
+
+  if (!rawDetections || rawDetections.length === 0) {
+    return { faceCount: 0, descriptor: null, box: null, boxes: [] };
   }
 
-  if (detections.length >= 2) {
+  const scaledBoxes = rawDetections.map((d) => ({
+    x: d.box.x * scaleX,
+    y: d.box.y * scaleY,
+    width: d.box.width * scaleX,
+    height: d.box.height * scaleY
+  }));
+
+  if (rawDetections.length >= 2) {
     return {
-      faceCount: detections.length,
+      faceCount: rawDetections.length,
       descriptor: null,
-      box: detections[0].detection.box
+      box: scaledBoxes[0],
+      boxes: scaledBoxes
     };
   }
 
+  // Bước 2: Đúng 1 khuôn mặt -> mới chạy landmarks + 128-D descriptor cho 1 mặt duy nhất
+  const singleFull = await faceapi
+    .detectSingleFace(
+      input,
+      new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold })
+    )
+    .withFaceLandmarks(false)
+    .withFaceDescriptor();
+
+  if (!singleFull || !singleFull.descriptor) {
+    return { faceCount: 0, descriptor: null, box: null, boxes: [] };
+  }
+
+  const b = singleFull.detection.box;
+  const scaledBox = {
+    x: b.x * scaleX,
+    y: b.y * scaleY,
+    width: b.width * scaleX,
+    height: b.height * scaleY
+  };
+
   return {
     faceCount: 1,
-    descriptor: Array.from(detections[0].descriptor),
-    box: detections[0].detection.box
+    descriptor: Array.from(singleFull.descriptor),
+    box: scaledBox,
+    boxes: [scaledBox]
   };
 }
 
@@ -301,7 +402,7 @@ export async function trackFaceBoxesFast(videoElement) {
  * - >= 2 khuôn mặt -> báo MULTIPLE_FACES tức thì (~15ms)
  * - 1 khuôn mặt -> đối chiếu 128-D với Full 68 Landmarks + trả về tọa độ khung mặt để vẽ overlay
  */
-export async function verifyVideoFrameRealtime(videoElement, referenceDescriptors = []) {
+export async function verifyVideoFrameRealtime(videoElement, referenceDescriptors = [], options = {}) {
   if (!videoElement || videoElement.readyState < 2 || videoElement.videoWidth === 0) {
     return { status: 'checking', faceCount: 0, boxes: [], message: 'Đang khởi tạo khung hình Camera...' };
   }
@@ -318,8 +419,10 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
     ? referenceDescriptors.filter((d) => Array.isArray(d) && d.length === 128)
     : [];
 
+  const needDescriptor = validRefs.length > 0 || Boolean(options.alwaysExtractDescriptor);
+
   // Chạy 1 lượt duy nhất (Full 68 Landmarks cho độ căn chỉnh khuôn mặt tối ưu)
-  const detections = validRefs.length > 0
+  const detections = needDescriptor
     ? await faceapi
         .detectAllFaces(videoElement, detectorOpts)
         .withFaceLandmarks(false)
@@ -354,12 +457,14 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
   }
 
   if (validRefs.length === 0) {
+    const liveVec = detections[0]?.descriptor ? Array.from(detections[0].descriptor) : null;
     return {
       status: 'match',
       faceCount: 1,
       distance: null,
       similarity: null,
       boxes,
+      descriptor: liveVec,
       message: 'Phát hiện 1 khuôn mặt rõ nét (chưa có dữ liệu khuôn mặt mẫu để đối chiếu).'
     };
   }

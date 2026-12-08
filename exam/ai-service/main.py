@@ -124,6 +124,7 @@ def detect_phone(req: DetectPhoneRequest):
 
     competing_boxes = []
     phone_candidates = []
+    suspicious_objects = []
 
     if results and len(results) > 0 and results[0].boxes is not None:
         boxes = results[0].boxes
@@ -137,6 +138,21 @@ def detect_phone(req: DetectPhoneRequest):
 
             if cls_id in COMPETING_CLASSES:
                 competing_boxes.append({"bbox": bbox_img, "conf": conf})
+                if cls_id == 73 and conf >= 0.48:
+                    suspicious_objects.append(
+                        {
+                            "class": "book",
+                            "label": "Sách / Tài liệu",
+                            "score": round(conf, 4),
+                            "confidence": int(round(conf * 100)),
+                            "bbox": [
+                                round(x1 * scale_x, 1),
+                                round(y1 * scale_y, 1),
+                                round(bw * scale_x, 1),
+                                round(bh * scale_y, 1),
+                            ],
+                        }
+                    )
             elif cls_id == CLASS_CELL_PHONE and conf >= PHONE_MIN_CONF:
                 phone_candidates.append({"bbox": bbox_img, "conf": conf})
 
@@ -191,6 +207,7 @@ def detect_phone(req: DetectPhoneRequest):
         "engine": "YOLO26",
         "phoneDetected": len(phones) > 0,
         "phones": phones,
+        "objects": suspicious_objects,
         "maxConfidence": max_conf,
         "inferenceMs": elapsed_ms,
         "message": (

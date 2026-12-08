@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { apiRequest } from '../../services/api';
-import { captureFrameFromVideo } from '../../services/vision';
+import { captureFrameFromVideo, captureDownscaledCanvas } from '../../services/vision';
 import {
   loadFaceModels,
   extractFaceDescriptor,
@@ -62,6 +62,7 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   const [enrollFaceSignature, setEnrollFaceSignature] = useState(null);
   const [enrollError, setEnrollError] = useState('');
   const [enrollSaving, setEnrollSaving] = useState(false);
+  const [enrollAnalyzing, setEnrollAnalyzing] = useState(false);
   const enrollVideoRef = useRef(null);
   const enrollStreamRef = useRef(null);
   const enrollFileInputRef = useRef(null);
@@ -592,34 +593,71 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   useEffect(() => {
     if (showFaceEnrollModal && !enrollCapturedImage) {
       startEnrollCamera();
+      // Tải sẵn mô hình nhận diện khuôn mặt 128-D ở nền ngay khi mở modal
+      // để khi người dùng bấm "Chụp ảnh hồ sơ" không bị khựng/lag
+      loadFaceModels().catch(() => {});
     } else if (!showFaceEnrollModal) {
       stopEnrollCamera();
     }
   }, [showFaceEnrollModal, enrollCapturedImage]);
 
   const handleCaptureEnrollPhoto = async () => {
+    if (enrollAnalyzing) return;
     setEnrollError('');
-    if (!enrollVideoRef.current || !enrollCameraActive) {
+    const videoEl = enrollVideoRef.current;
+    if (!videoEl || !enrollCameraActive || videoEl.readyState < 2) {
       setEnrollError('Camera chưa sẵn sàng. Vui lòng bật Camera hoặc tải ảnh từ máy.');
       return;
     }
-    const analysis = await extractFaceDescriptor(enrollVideoRef.current, { inputSize: 320, scoreThreshold: 0.42 });
-    if (analysis.faceCount === 0 || !analysis.descriptor) {
-      setEnrollError('Không phát hiện rõ khuôn mặt trong khung hình. Vui lòng ngồi ngay ngắn, đủ ánh sáng và chụp lại.');
-      return;
-    }
-    if (analysis.faceCount >= 2) {
-      setEnrollError('Phát hiện nhiều hơn 1 khuôn mặt trong khung hình. Vui lòng chỉ có một mình bạn khi chụp ảnh hồ sơ.');
-      return;
-    }
-    const imgData = captureFrameFromVideo(enrollVideoRef.current);
-    if (!imgData) {
+
+    // Chụp ngay khung hình gọn nhẹ (<= 640px) và canvas phân tích (<= 480px) để phản hồi tức thì
+    const imgData = captureFrameFromVideo(videoEl, 640, 0.82);
+    const frozenCanvas = captureDownscaledCanvas(videoEl, 480);
+    if (!imgData || !frozenCanvas) {
       setEnrollError('Không thể chụp ảnh từ Camera. Vui lòng thử lại.');
       return;
     }
-    setEnrollCapturedImage(imgData);
-    setEnrollFaceSignature(analysis.descriptor);
-    stopEnrollCamera();
+
+    setEnrollAnalyzing(true);
+    try {
+      videoEl.pause();
+    } catch {
+      // ignore
+    }
+
+    // Nhường 1 khung hình để trình duyệt kịp vẽ trạng thái "Đang phân tích..." trước khi chạy WebGL
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    try {
+      let analysis = await extractFaceDescriptor(frozenCanvas, { inputSize: 224, scoreThreshold: 0.4 });
+      if (analysis.faceCount === 0 || !analysis.descriptor) {
+        analysis = await extractFaceDescriptor(frozenCanvas, { inputSize: 320, scoreThreshold: 0.35 });
+      }
+      if (analysis.faceCount === 0 || !analysis.descriptor) {
+        setEnrollError('Không phát hiện rõ khuôn mặt trong khung hình. Vui lòng ngồi ngay ngắn, đủ ánh sáng và chụp lại.');
+        try {
+          videoEl.play().catch(() => {});
+        } catch {}
+        return;
+      }
+      if (analysis.faceCount >= 2) {
+        setEnrollError('Phát hiện nhiều hơn 1 khuôn mặt trong khung hình. Vui lòng chỉ có một mình bạn khi chụp ảnh hồ sơ.');
+        try {
+          videoEl.play().catch(() => {});
+        } catch {}
+        return;
+      }
+      setEnrollCapturedImage(imgData);
+      setEnrollFaceSignature(analysis.descriptor);
+      stopEnrollCamera();
+    } catch (err) {
+      setEnrollError('Lỗi phân tích khuôn mặt: ' + (err?.message || 'Vui lòng thử lại.'));
+      try {
+        videoEl.play().catch(() => {});
+      } catch {}
+    } finally {
+      setEnrollAnalyzing(false);
+    }
   };
 
   const handleEnrollFileUpload = (e) => {
@@ -634,11 +672,38 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       setEnrollError('Dung lượng ảnh quá lớn (tối đa 4MB).');
       return;
     }
+    setEnrollAnalyzing(true);
     const reader = new FileReader();
     reader.onload = () => {
-      stopEnrollCamera();
-      setEnrollCapturedImage(String(reader.result || ''));
-      setEnrollFaceSignature(null);
+      const rawDataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onload = async () => {
+        try {
+          const compactCanvas = captureDownscaledCanvas(img, 800);
+          const compactDataUrl = compactCanvas
+            ? compactCanvas.toDataURL('image/jpeg', 0.84)
+            : rawDataUrl;
+          stopEnrollCamera();
+          setEnrollCapturedImage(compactDataUrl);
+
+          const analysisCanvas = captureDownscaledCanvas(img, 480) || img;
+          const analysis = await extractFaceDescriptor(analysisCanvas, { inputSize: 224, scoreThreshold: 0.38 });
+          if (analysis.faceCount === 1 && analysis.descriptor) {
+            setEnrollFaceSignature(analysis.descriptor);
+          } else {
+            setEnrollFaceSignature(null);
+          }
+        } catch {
+          setEnrollFaceSignature(null);
+        } finally {
+          setEnrollAnalyzing(false);
+        }
+      };
+      img.onerror = () => {
+        setEnrollError('Không thể đọc tệp ảnh đã chọn.');
+        setEnrollAnalyzing(false);
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
     e.target.value = '';
@@ -1581,8 +1646,9 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                       type="button"
                       className="eg-primary-btn"
                       onClick={handleCaptureEnrollPhoto}
+                      disabled={enrollAnalyzing}
                     >
-                      Chụp ảnh hồ sơ
+                      {enrollAnalyzing ? 'Đang phân tích khuôn mặt...' : 'Chụp ảnh hồ sơ'}
                     </button>
                   ) : (
                     <button
