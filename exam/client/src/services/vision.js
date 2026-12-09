@@ -27,7 +27,7 @@ let yoloOfflineUntil = 0;
  * Chụp khung hình từ video đã thu nhỏ hợp lý (mặc định tối đa 640px)
  * Giúp giảm mạnh độ trễ toDataURL và dung lượng ảnh gửi lên server.
  */
-export function captureFrameFromVideo(videoElement, maxDim = 640, quality = 0.82) {
+export function captureFrameFromVideo(videoElement, maxDim = 1920, quality = 0.94) {
   if (!videoElement || videoElement.readyState < 2) {
     return null;
   }
@@ -54,7 +54,7 @@ export function captureFrameFromVideo(videoElement, maxDim = 640, quality = 0.82
  * Nén khung hình webcam bất đồng bộ sang JPEG binary (ArrayBuffer) để truyền live stream
  * mượt mà 15-20 FPS (giảm 33% băng thông so với Base64 và không chặn luồng UI chính).
  */
-export function captureLiveFrameBuffer(videoElement, maxWidth = 400, quality = 0.56) {
+export function captureLiveFrameBuffer(videoElement, maxWidth = 1280, quality = 0.9) {
   return new Promise((resolve) => {
     if (!videoElement || videoElement.readyState < 2 || !videoElement.videoWidth) {
       resolve(null);
@@ -78,6 +78,8 @@ export function captureLiveFrameBuffer(videoElement, maxWidth = 400, quality = 0
       resolve(null);
       return;
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(videoElement, 0, 0, targetW, targetH);
 
     if (typeof sharedLiveCanvas.toBlob === 'function') {

@@ -13,9 +13,9 @@ import {
 import {
   loadObjectDetectionModel,
   detectPhonesInFrame,
-  createPhoneStabilityTracker
+  createPhoneStabilityTracker,
+  isYoloLikelyOnline
 } from '../../services/objectDetection';
-import DetectionOverlay from '../../components/DetectionOverlay';
 import './ExamRoom.css';
 
 export default function ExamRoom({ authData, onExit, onLogout }) {
@@ -52,8 +52,6 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
-  const [liveDetections, setLiveDetections] = useState([]);
-  const [videoDims, setVideoDims] = useState({ w: 640, h: 480 });
   const [currentTimeStr, setCurrentTimeStr] = useState(new Date().toLocaleTimeString('vi-VN'));
 
   const student = authData?.student || authData?.user || {};
@@ -84,21 +82,33 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
 
         let stream = null;
         try {
-          // Dùng 640x480 @ 30fps để hiển thị mượt mà, tối ưu CPU/GPU cho AI giám sát & truyền luồng giảng viên
+          // Xin độ phân giải & FPS tối đa phần cứng camera hỗ trợ (tới Full HD 1920x1080 @ 60fps)
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
-              width: { ideal: 640, max: 1280 },
-              height: { ideal: 480, max: 720 },
-              frameRate: { ideal: 30, max: 30 }
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 60 }
             },
             audio: false
           });
         } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
-            audio: false
-          });
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: 'user',
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 60 }
+              },
+              audio: false
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: 'user' },
+              audio: false
+            });
+          }
         }
 
         if (!active) {
@@ -117,9 +127,6 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
           video.playsInline = true;
           video.srcObject = stream;
           video.onloadedmetadata = () => {
-            if (video.videoWidth > 0 && video.videoHeight > 0) {
-              setVideoDims({ w: video.videoWidth, h: video.videoHeight });
-            }
             video.play().catch(() => {});
           };
           video.play().catch(() => {});
@@ -315,8 +322,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         try {
           if (videoRef.current && videoRef.current.readyState >= 2) {
             evidenceImageBase64 =
-              captureFrameFromVideo(videoRef.current, 640, 0.8) ||
-              captureLiveThumbnail(videoRef.current, 640, 0.78);
+              captureFrameFromVideo(videoRef.current, 1920, 0.94) ||
+              captureLiveThumbnail(videoRef.current, 1920, 0.92);
           }
         } catch (captureErr) {
           console.warn('Không thể chụp ảnh bằng chứng vi phạm:', captureErr?.message || captureErr);
@@ -447,10 +454,29 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
     let isMounted = true;
-    let timerId = null;
-    let step = 0;
+    let faceTimerId = null;
+    let phoneTimerId = null;
+    let webglBusy = false;
     let lastSmoothFace = null;
     let lastSmoothPhone = null;
+    let lastFullVerifyAt = 0;
+    let stableMatchCount = 0;
+    let lastVerifiedCenter = null;
+
+    const isPhoneNearFace = (faceBox, phones = []) => {
+      if (!faceBox || !Array.isArray(phones) || phones.length === 0) return false;
+      const padX = faceBox.width * 0.22;
+      const padY = faceBox.height * 0.22;
+      const fx1 = faceBox.x - padX;
+      const fy1 = faceBox.y - padY;
+      const fx2 = faceBox.x + faceBox.width + padX;
+      const fy2 = faceBox.y + faceBox.height + padY;
+      return phones.some((ph) => {
+        const [px, py, pw, phh] = ph.bbox || [0, 0, 0, 0];
+        if (pw <= 0 || phh <= 0) return false;
+        return px < fx2 && px + pw > fx1 && py < fy2 && py + phh > fy1;
+      });
+    };
 
     faceTrackerRef.current.reset();
     phoneTrackerRef.current.reset();
@@ -462,7 +488,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       } catch {
         // ignore
       }
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 180));
       if (!isMounted) return;
       try {
         await loadObjectDetectionModel();
@@ -477,9 +503,8 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       return sig.length === 128 ? [sig] : [];
     };
 
-    const syncAiState = (vw, vh, countStreak = false) => {
+    const syncAiState = (vw, vh, { countStreak = false, source = 'face' } = {}) => {
       const detections = buildNormalizedDetections(lastSmoothFace, lastSmoothPhone, vw, vh);
-      setLiveDetections(detections);
 
       let status = 'OK';
       let violationType = null;
@@ -545,7 +570,11 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
           }
         } else {
           noFaceStartRef.current = null;
-          if (countStreak) {
+          const matchesSource =
+            (vType === 'PHONE_DETECTED' && source === 'phone') ||
+            (vType !== 'PHONE_DETECTED' && source === 'face');
+
+          if (countStreak && matchesSource) {
             if (violationStreakRef.current.type === vType) {
               violationStreakRef.current.count += 1;
             } else {
@@ -571,8 +600,9 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
             }
           } else {
             setFaceStatus(message);
-            const confirmed = violationStreakRef.current.count >= 2;
-            if (confirmed && now - lastLoggedAt >= 15000) {
+            // Điện thoại đã qua bộ lọc xác nhận trong phoneTracker -> ghi nhận ngay khi xác nhận
+            const confirmed = vType === 'PHONE_DETECTED' ? true : violationStreakRef.current.count >= 2;
+            if (confirmed && matchesSource && now - lastLoggedAt >= 15000) {
               lastViolationByTypeRef.current[vType] = now;
               handleViolation(vType, message);
               if (
@@ -596,38 +626,67 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
       }
     };
 
-    const runAiStep = async () => {
+    // LUỒNG A: Bám khung mặt nhanh (~105ms) + tự điều chỉnh nhịp ResNet 128-D (1.6s khi ổn định, 550ms khi di chuyển)
+    // + chống báo nhầm FACE_MISMATCH khi điện thoại đang che một phần khuôn mặt
+    const runFaceStep = async () => {
       if (!isMounted) return;
       const video = videoRef.current;
-      if (video && video.readyState >= 2 && video.videoWidth > 0 && !document.hidden) {
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && !document.hidden && !webglBusy) {
+        const refSig = getReferenceSignature();
+        if (!refSig && !profileLoadedRef.current) {
+          faceTimerId = setTimeout(runFaceStep, 200);
+          return;
+        }
+        const vw = video.videoWidth || 640;
+        const vh = video.videoHeight || 480;
+        const now = Date.now();
+        const fullVerifyInterval =
+          stableMatchCount >= 2 && lastSmoothFace?.status === 'match' ? 1600 : 550;
+        const needFullVerify = !lastSmoothFace || now - lastFullVerifyAt >= fullVerifyInterval;
+
+        webglBusy = true;
         try {
-          const refSig = getReferenceSignature();
-          if (!refSig && !profileLoadedRef.current) {
-            if (isMounted) timerId = setTimeout(runAiStep, 260);
-            return;
-          }
-
-          const vw = video.videoWidth || 640;
-          const vh = video.videoHeight || 480;
-          const phase = step % 3;
-
-          if (phase === 0) {
-            // Nhịp 0: Đối chiếu khuôn mặt 128-D + bộ làm mượt 3 khung hình (chuẩn xác, không báo giả)
+          if (needFullVerify) {
             const refList = normalizeRefList(refSig);
             const rawFace = await verifyVideoFrameRealtime(video, refList, {
               alwaysExtractDescriptor: refList.length === 0
             });
-            if (!isMounted) return;
-            if (rawFace) {
-              lastSmoothFace = faceTrackerRef.current.evaluate(rawFace);
-              syncAiState(vw, vh, true);
+            lastFullVerifyAt = Date.now();
+            if (isMounted && rawFace) {
+              const primaryBox = rawFace.boxes?.[0];
+              const phoneOccludingFace =
+                Boolean(lastSmoothPhone?.phoneDetected) &&
+                isPhoneNearFace(primaryBox, lastSmoothPhone?.phones);
+
+              if (
+                phoneOccludingFace &&
+                lastSmoothFace?.status === 'match' &&
+                (rawFace.status === 'mismatch' || rawFace.status === 'turned_away')
+              ) {
+                // Giữ trạng thái khuôn mặt đã khớp khi bị điện thoại che 1 phần cằm/má (ưu tiên cảnh báo PHONE_DETECTED)
+                lastSmoothFace = { ...lastSmoothFace, boxes: rawFace.boxes || lastSmoothFace.boxes };
+                syncAiState(vw, vh, { countStreak: false, source: 'face' });
+              } else {
+                lastSmoothFace = faceTrackerRef.current.evaluate(rawFace);
+                if (lastSmoothFace?.status === 'match' && primaryBox) {
+                  stableMatchCount += 1;
+                  lastVerifiedCenter = {
+                    cx: (primaryBox.x + primaryBox.width / 2) / vw,
+                    cy: (primaryBox.y + primaryBox.height / 2) / vh
+                  };
+                } else {
+                  stableMatchCount = 0;
+                  lastVerifiedCenter = null;
+                }
+                syncAiState(vw, vh, { countStreak: true, source: 'face' });
+              }
             }
-          } else if (phase === 1) {
-            // Nhịp 1: Bám tọa độ khung mặt siêu nhanh (~10ms) giúp khung theo chuyển động đầu cực mượt
+          } else {
             const fast = await trackFaceBoxesFast(video);
-            if (!isMounted) return;
-            if (fast) {
+            if (isMounted && fast) {
               if (fast.faceCount === 0) {
+                stableMatchCount = 0;
+                lastVerifiedCenter = null;
                 lastSmoothFace = faceTrackerRef.current.evaluate({
                   status: 'no_face',
                   faceCount: 0,
@@ -635,8 +694,10 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                   similarity: 0,
                   message: 'Không phát hiện khuôn mặt trong khung hình! Vui lòng ngồi chính diện trước camera.'
                 });
-                syncAiState(vw, vh, false);
+                syncAiState(vw, vh, { countStreak: false, source: 'face' });
               } else if (fast.faceCount >= 2) {
+                stableMatchCount = 0;
+                lastVerifiedCenter = null;
                 lastSmoothFace = faceTrackerRef.current.evaluate({
                   status: 'multiple_faces',
                   faceCount: fast.faceCount,
@@ -644,40 +705,81 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                   similarity: 0,
                   message: `Cảnh báo: Phát hiện ${fast.faceCount} người trong khung hình! Quy chế chỉ cho phép 1 thí sinh duy nhất.`
                 });
-                syncAiState(vw, vh, true);
+                syncAiState(vw, vh, { countStreak: true, source: 'face' });
               } else if (lastSmoothFace && fast.boxes.length === 1) {
+                const fb = fast.boxes[0];
+                if (lastVerifiedCenter) {
+                  const ncx = (fb.x + fb.width / 2) / vw;
+                  const ncy = (fb.y + fb.height / 2) / vh;
+                  if (Math.hypot(ncx - lastVerifiedCenter.cx, ncy - lastVerifiedCenter.cy) > 0.08) {
+                    // Đầu dịch chuyển đáng kể -> rút ngắn chu kỳ kiểm tra lại 128-D
+                    stableMatchCount = 0;
+                  }
+                }
                 lastSmoothFace = { ...lastSmoothFace, boxes: fast.boxes };
-                syncAiState(vw, vh, false);
+                syncAiState(vw, vh, { countStreak: false, source: 'face' });
               }
             }
-          } else {
-            // Nhịp 2: Quét điện thoại & vật thể nghi vấn + bộ ổn định chống nhấp nháy
-            const rawPhone = await detectPhonesInFrame(video);
-            if (!isMounted) return;
-            if (rawPhone) {
-              lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
-              syncAiState(vw, vh, Boolean(lastSmoothPhone?.phoneDetected));
-            }
           }
-          step += 1;
         } catch (err) {
-          console.warn('Lỗi phân tích AI camera:', err?.message || err);
+          console.warn('Lỗi nhận diện khuôn mặt:', err?.message || err);
+        } finally {
+          webglBusy = false;
         }
       }
       if (isMounted) {
-        timerId = setTimeout(runAiStep, 220);
+        // Bám mặt trên ảnh thu nhỏ chỉ ~5-9ms -> nghỉ 50ms để đạt ~15-18 lần/giây mà vẫn nhường GPU cho video
+        faceTimerId = setTimeout(runFaceStep, 50);
       }
     };
 
-    timerId = setTimeout(runAiStep, 350);
+    // LUỒNG B: Phát hiện điện thoại & vật thể độc lập (~190ms với YOLO26 nhị phân, ~380ms với COCO-SSD dự phòng)
+    const runPhoneStep = async () => {
+      if (!isMounted) return;
+      const video = videoRef.current;
+      const useYoloServer = isYoloLikelyOnline();
+
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && !document.hidden) {
+        if (!useYoloServer && webglBusy) {
+          phoneTimerId = setTimeout(runPhoneStep, 80);
+          return;
+        }
+        const vw = video.videoWidth || 640;
+        const vh = video.videoHeight || 480;
+        if (!useYoloServer) webglBusy = true;
+        try {
+          const rawPhone = await detectPhonesInFrame(video);
+          if (isMounted && rawPhone) {
+            lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
+            syncAiState(vw, vh, {
+              countStreak: Boolean(lastSmoothPhone?.phoneDetected),
+              source: 'phone'
+            });
+          }
+        } catch (err) {
+          console.warn('Lỗi phát hiện điện thoại:', err?.message || err);
+        } finally {
+          if (!useYoloServer) webglBusy = false;
+        }
+      }
+
+      if (isMounted) {
+        // YOLO26 đã tuần tự (chờ phản hồi xong mới gửi tiếp) nên chỉ cần nghỉ ngắn 40ms
+        phoneTimerId = setTimeout(runPhoneStep, isYoloLikelyOnline() ? 40 : 300);
+      }
+    };
+
+    faceTimerId = setTimeout(runFaceStep, 200);
+    phoneTimerId = setTimeout(runPhoneStep, 360);
 
     return () => {
       isMounted = false;
-      if (timerId) clearTimeout(timerId);
+      if (faceTimerId) clearTimeout(faceTimerId);
+      if (phoneTimerId) clearTimeout(phoneTimerId);
     };
   }, [submitResult, loading, cameraActive, forceTerminatedData, handleViolation, getReferenceSignature]);
 
-  // 2. Truyền luồng webcam siêu mượt 18 FPS (JPEG nhị phân bất đồng bộ + volatile emit không dồn nghẽn)
+  // 2. Truyền luồng webcam siêu mượt tối đa 60 FPS (JPEG nhị phân bất đồng bộ + volatile emit không dồn nghẽn)
   useEffect(() => {
     if (submitResult || loading || !cameraActive || forceTerminatedData) return;
 
@@ -687,9 +789,10 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
     let inFlight = false;
     let sentFramesInWindow = 0;
     let windowStart = performance.now();
-    let measuredFps = 18;
-    const targetFps = 18;
-    const intervalTarget = 1000 / targetFps;
+    let measuredFps = 60;
+    const targetFps = 60;
+    // Trừ 2ms biên độ vsync (~14.6ms) để requestAnimationFrame 60Hz không bị rớt xuống 30 FPS
+    const intervalTarget = 1000 / targetFps - 2;
 
     const sendFrameLoop = (timestamp) => {
       if (cancelled) return;
@@ -698,7 +801,7 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         if (!document.hidden && socket.connected && video && video.readyState >= 2 && video.videoWidth > 0) {
           inFlight = true;
           lastSent = timestamp;
-          captureLiveFrameBuffer(video, 440, 0.62)
+          captureLiveFrameBuffer(video, 960, 0.82)
             .then((frameBuf) => {
               if (cancelled || !frameBuf) return;
               sentFramesInWindow += 1;
@@ -825,6 +928,21 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
         ...res,
         submittedAt: res.submittedAt || res.submitTime || fixedSubmitTime
       });
+
+      // Thông báo tức thì qua Socket tới Giảng viên để cập nhật trạng thái "Đã nộp bài" ngay lập tức
+      try {
+        socket.emit('student:exam_submitted', {
+          attemptId: res.attemptId || attempt?.id || session.session_id || 1,
+          studentCode: student.username || student.studentCode || 'SV2026001',
+          fullName: student.full_name || student.fullName || student.username || 'Thí sinh',
+          sessionCode: session.session_code || 'EXAM88',
+          status: 'SUBMITTED',
+          totalScore: res.totalScore ?? null,
+          submitTime: res.submitTime || new Date().toISOString()
+        });
+      } catch {
+        // ignore
+      }
 
       try {
         const cacheKey = `examguard_answers_${attempt?.id || session.session_id || 'curr'}`;
@@ -1177,17 +1295,6 @@ export default function ExamRoom({ authData, onExit, onLogout }) {
                 <div className="eg-cam-offline-cover">
                   <span>Camera AI giám sát đang hoạt động</span>
                 </div>
-              )}
-              {cameraActive && (
-                <DetectionOverlay
-                  detections={liveDetections}
-                  frameWidth={videoDims.w}
-                  frameHeight={videoDims.h}
-                  objectFit="cover"
-                  compact={true}
-                  mirrored={true}
-                  enabled={true}
-                />
               )}
               <div className="eg-cam-overlay-badge">Giám sát trực tiếp</div>
             </div>

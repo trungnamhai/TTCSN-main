@@ -1,8 +1,8 @@
 @echo off
-title ExamGuard Fullstack & YOLOv8 AI Launcher
+title ExamGuard Fullstack ^& YOLO26 AI Launcher
 chcp 65001 >nul
 echo ========================================================
-echo    ĐANG KHỞI ĐỘNG HỆ THỐNG KHẢO THÍ EXAMGUARD (YOLOV8)
+echo    ĐANG KHỞI ĐỘNG HỆ THỐNG KHẢO THÍ EXAMGUARD (YOLO26)
 echo ========================================================
 echo [1/4] Đang khởi chạy YOLO26 AI Service (Cổng 8000)...
 start "ExamGuard - YOLO26 AI Service (Port 8000)" cmd /k "python ai-service/main.py"
@@ -19,8 +19,15 @@ timeout /t 3 >nul
 
 echo [4/4] Đang kết nối Cloudflare Tunnel để tạo link HTTPS...
 echo --------------------------------------------------------
-echo Đường link truy cập sẽ xuất hiện bên dưới (có dạng: https://xxx.trycloudflare.com)
-echo Cuộn chuột lên trên nếu link bị che khuất bởi các dòng log.
+echo Truy cập nội bộ trên máy này: http://localhost:5174
+echo Đường link HTTPS công khai (nếu kết nối thành công): https://xxx.trycloudflare.com
+echo Lưu ý: Nếu báo lỗi 429 (Cloudflare giới hạn tạo nhanh nhiều lần),
+echo hãy chờ 5-10 phút rồi chạy lại lệnh tunnel hoặc dùng http://localhost:5174.
 echo --------------------------------------------------------
 .\cloudflared.exe tunnel --url http://localhost:5174
+if errorlevel 1 (
+  echo.
+  echo [CẢNH BÁO] Cloudflare Tunnel chưa kết nối được ^(có thể do lỗi 429 giới hạn tần suất^).
+  echo Hệ thống vẫn đang chạy bình thường tại: http://localhost:5174
+)
 pause

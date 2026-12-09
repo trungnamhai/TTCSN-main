@@ -531,15 +531,15 @@ export default function LandingPage({
               {/* Thông số kỹ thuật cô đọng */}
               <div className="eg-hero-stats">
                 <div className="eg-stat-card">
-                  <span className="eg-stat-num">MediaPipe</span>
-                  <span className="eg-stat-lbl">Face Mesh &amp; Head Pose</span>
+                  <span className="eg-stat-num">FaceAPI 128-D</span>
+                  <span className="eg-stat-lbl">Nhận diện &amp; 68 Landmarks</span>
                 </div>
                 <div className="eg-stat-card">
-                  <span className="eg-stat-num">128-D</span>
-                  <span className="eg-stat-lbl">Vector Face Recognition</span>
+                  <span className="eg-stat-num">YOLO26 / AI</span>
+                  <span className="eg-stat-lbl">Phát hiện điện thoại &amp; vật thể</span>
                 </div>
                 <div className="eg-stat-card">
-                  <span className="eg-stat-num">WebSocket</span>
+                  <span className="eg-stat-num">Socket.IO</span>
                   <span className="eg-stat-lbl">Giám sát thời gian thực</span>
                 </div>
               </div>
@@ -561,7 +561,7 @@ export default function LandingPage({
                     </svg>
                   </span>
                   <span>
-                    Ước lượng hướng nhìn &amp; tư thế đầu (Head Pose) bằng MediaPipe
+                    Đối chiếu khuôn mặt 128-D &amp; ước lượng góc quay đầu (68 Landmarks) chống thi hộ
                   </span>
                 </div>
                 <div className="eg-hf-item">
@@ -580,7 +580,7 @@ export default function LandingPage({
                     </svg>
                   </span>
                   <span>
-                    Đối soát khuôn mặt thí sinh với ảnh check-in chống thi hộ
+                    Phát hiện điện thoại, nhiều người &amp; khoanh khung vật thể AI trực tiếp cho Giảng viên
                   </span>
                 </div>
                 <div className="eg-hf-item">
@@ -599,7 +599,7 @@ export default function LandingPage({
                     </svg>
                   </span>
                   <span>
-                    Phát hiện chuyển tab, rời khỏi khung hình và cảnh báo tức thời
+                    Đếm số lần chuyển tab, đánh dấu rời phòng thi và tự động chụp ảnh bằng chứng vi phạm
                   </span>
                 </div>
               </div>
@@ -810,7 +810,7 @@ export default function LandingPage({
                           id="p-teacher-username"
                           type="text"
                           className="eg-input"
-                          placeholder="VD: ThsPhamTheAnh hoặc GV001"
+                          placeholder="VD: ThsPhamTheAnh"
                           value={teacherUsername}
                           onChange={(e) => setTeacherUsername(e.target.value)}
                           required
@@ -841,8 +841,7 @@ export default function LandingPage({
                       <div className="eg-auth-hint-box">
                         <span className="eg-auth-hint-text">
                           Tài khoản giám thị duyệt thi:{" "}
-                          <strong>ThsPhamTheAnh</strong> hoặc{" "}
-                          <strong>GV001</strong> (Mật khẩu:{" "}
+                          <strong>ThsPhamTheAnh</strong> (Mật khẩu:{" "}
                           <strong>123456789</strong>)
                         </span>
                       </div>
@@ -977,7 +976,7 @@ export default function LandingPage({
                 <h3>Trực tiếp trên trình duyệt Web</h3>
                 <p>
                   Thí sinh làm bài trực tiếp trên Chrome, Edge, Safari qua HTML5
-                  và WebRTC, không cần cài phần mềm ngoài.
+                  Camera &amp; Socket.IO, không cần cài đặt phần mềm ngoài.
                 </p>
               </div>
 
@@ -998,10 +997,10 @@ export default function LandingPage({
                     <circle cx="12" cy="12" r="3" />
                   </svg>
                 </div>
-                <h3>Giám sát hành vi thông minh</h3>
+                <h3>Giám sát hành vi &amp; vật thể AI</h3>
                 <p>
-                  Tự động phát hiện quay mặt khỏi màn hình, cúi đầu tra tài liệu
-                  hoặc có thêm người xuất hiện trong phòng thi.
+                  Tự động nhận diện khuôn mặt sai danh tính, quay mặt khỏi màn
+                  hình, nhiều người trong khung hình và điện thoại di động.
                 </p>
               </div>
 
@@ -1023,8 +1022,8 @@ export default function LandingPage({
                 </div>
                 <h3>Bảo vệ môi trường thi</h3>
                 <p>
-                  Chặn chuyển tab, ngăn sao chép đề bài và gửi tín hiệu cảnh báo
-                  ngay khi thí sinh rời giao diện bài thi.
+                  Khóa toàn màn hình, chặn sao chép đề bài, đánh dấu trạng thái
+                  không có mặt và đếm số lần chuyển tab hoặc thu nhỏ trình duyệt.
                 </p>
               </div>
 
@@ -1048,8 +1047,9 @@ export default function LandingPage({
                 </div>
                 <h3>Bằng chứng minh bạch</h3>
                 <p>
-                  Mỗi cảnh báo vi phạm đều lưu lại ảnh chụp bằng chứng và thời
-                  gian để Giám thị xem xét và xử lý công tâm.
+                  Các vi phạm camera tự động chụp ảnh bằng chứng, đồng bộ luồng
+                  trực tiếp kèm khung khoanh AI và lưu nhật ký thời gian cho Giám
+                  thị.
                 </p>
               </div>
             </div>
@@ -1073,46 +1073,60 @@ export default function LandingPage({
             <div className="eg-tech-showcase-grid">
               <div className="eg-tech-detail-card">
                 <div className="eg-tech-badge">THUẬT TOÁN 1</div>
-                <h3>MediaPipe &amp; OpenCV (Vision Engine)</h3>
+                <h3>FaceAPI 128-D &amp; 68-Point Landmarks</h3>
                 <ul className="eg-tech-list">
                   <li>
-                    <strong>Face Mesh:</strong> Theo dõi 468 điểm tọa độ 3D
-                    khuôn mặt thời gian thực ngay trên camera.
+                    <strong>TinyFaceDetector &amp; 68 Landmarks:</strong> Phát
+                    hiện khuôn mặt thời gian thực trên trình duyệt (WebGL) và
+                    ước lượng góc quay ngang đầu (Head Yaw) để cảnh báo quay
+                    mặt (`LOOKING_AWAY`).
                   </li>
                   <li>
-                    <strong>Head Pose Estimation:</strong> Đo góc nghiêng
-                    (Pitch, Yaw, Roll) để phát hiện cúi đầu hoặc nhìn nghiêng.
+                    <strong>Vector sinh trắc học 128 chiều (ResNet):</strong>{" "}
+                    Trích xuất đặc trưng khuôn mặt và so khớp khoảng cách
+                    Euclidean với ảnh hồ sơ gốc để chống thi hộ
+                    (`FACE_MISMATCH`).
                   </li>
                   <li>
-                    <strong>Kiểm soát số người:</strong> Cảnh báo tức thì khi
-                    phát hiện nhiều người cùng xuất hiện (`MULTIPLE_FACES`).
+                    <strong>Kiểm soát hiện diện:</strong> Cảnh báo khi có nhiều
+                    người trong khung hình (`MULTIPLE_FACES`) hoặc vắng mặt quá
+                    10 giây (`NO_FACE`).
                   </li>
                   <li>
-                    <strong>Phát hiện vắng mặt:</strong> Cảnh báo khi thí sinh
-                    rời khỏi khung hình camera (`NO_FACE`).
+                    <strong>Bộ làm mượt 3 khung hình:</strong> Ổn định độ tương
+                    đồng theo cửa sổ trượt giúp giảm báo giả do rung hoặc mờ
+                    nhất thời.
                   </li>
                 </ul>
               </div>
 
               <div className="eg-tech-detail-card">
                 <div className="eg-tech-badge">THUẬT TOÁN 2</div>
-                <h3>Face Recognition (Biometric Embedding)</h3>
+                <h3>YOLO26 &amp; COCO-SSD (Object Detection)</h3>
                 <ul className="eg-tech-list">
                   <li>
-                    <strong>Vector 128 chiều:</strong> Trích xuất đặc trưng
-                    khuôn mặt thành vector 128 chiều chuẩn hóa.
+                    <strong>Kiến trúc AI lai (Hybrid):</strong> Ưu tiên nhận
+                    diện vật thể bằng <strong>YOLO26</strong> (`yolo26n.pt` qua
+                    Python FastAPI) và tự động dự phòng sang{" "}
+                    <strong>COCO-SSD MobileNetV2</strong> (TensorFlow.js) ngay
+                    trên trình duyệt.
                   </li>
                   <li>
-                    <strong>Khoảng cách Euclidean:</strong> So sánh độ sai lệch
-                    khuôn mặt lúc thi với ảnh check-in ban đầu.
+                    <strong>Phát hiện điện thoại &amp; vật thể lạ:</strong> Cảnh
+                    báo sử dụng điện thoại (`PHONE_DETECTED`) và khoanh vùng vật
+                    thể nghi vấn (sách/tài liệu, thiết bị phụ) kèm bộ lọc chống
+                    nhận nhầm.
                   </li>
                   <li>
-                    <strong>Chống thi hộ:</strong> Phát hiện và cảnh báo sai
-                    lệch danh tính (`FACE_MISMATCH`) khi có người thi thay.
+                    <strong>Khung khoanh trực tiếp (Live Overlay):</strong>{" "}
+                    Truyền luồng camera nhị phân mượt mà qua Socket.IO kèm khung
+                    khoanh khuôn mặt và vật thể thời gian thực trên màn hình
+                    Giảng viên.
                   </li>
                   <li>
-                    <strong>Bảo vệ dữ liệu:</strong> Chỉ xử lý vector số học
-                    trong ca thi, bảo mật hình ảnh cá nhân của học sinh.
+                    <strong>Bằng chứng &amp; giám sát tab:</strong> Tự động chụp
+                    ảnh bằng chứng khi vi phạm camera, đồng thời đánh dấu không
+                    có mặt và đếm số lần chuyển tab (`TAB_SWITCH`).
                   </li>
                 </ul>
               </div>
@@ -1135,19 +1149,19 @@ export default function LandingPage({
             <div className="eg-steps-grid">
               <div className="eg-step-card">
                 <div className="eg-step-number">01</div>
-                <h4>Đăng nhập tài khoản</h4>
+                <h4>Đăng nhập &amp; Hồ sơ mặt</h4>
                 <p>
-                  Học sinh đăng nhập để xem danh sách ca thi được chỉ định trên
-                  Dashboard.
+                  Học sinh đăng nhập, cập nhật ảnh hồ sơ khuôn mặt lần đầu và
+                  chọn ca thi đang mở trên Dashboard.
                 </p>
               </div>
 
               <div className="eg-step-card">
                 <div className="eg-step-number">02</div>
-                <h4>Check-in thiết bị</h4>
+                <h4>Check-in &amp; Duyệt thi</h4>
                 <p>
-                  Kiểm tra camera, chụp ảnh chân dung xác thực ban đầu để Giám
-                  thị duyệt vào phòng thi.
+                  Kiểm tra camera, micro và chụp ảnh chân dung xác thực AI để
+                  Giám thị duyệt vào phòng thi.
                 </p>
               </div>
 
@@ -1155,17 +1169,17 @@ export default function LandingPage({
                 <div className="eg-step-number">03</div>
                 <h4>Làm bài thi an toàn</h4>
                 <p>
-                  Hệ thống tự động theo dõi khuôn mặt và bắt sự kiện chuyển tab
-                  trong lúc thi.
+                  AI đối chiếu khuôn mặt 128-D, phát hiện điện thoại, theo dõi
+                  chuyển tab và tự động lưu đáp án liên tục.
                 </p>
               </div>
 
               <div className="eg-step-card">
                 <div className="eg-step-number">04</div>
-                <h4>Nộp bài &amp; Lưu điểm</h4>
+                <h4>Nộp bài &amp; Lưu kết quả</h4>
                 <p>
-                  Tự động chấm điểm trắc nghiệm tức thời và lưu trữ kết quả cùng
-                  nhật ký vi phạm.
+                  Tự động chấm điểm trắc nghiệm tức thời, lưu kết quả và nhật ký
+                  vi phạm kèm ảnh bằng chứng.
                 </p>
               </div>
             </div>
@@ -1299,8 +1313,8 @@ export default function LandingPage({
               </div>
               <div className="eg-fl-col">
                 <h4>Thuật toán</h4>
-                <a href="#algorithms">MediaPipe Face Mesh</a>
-                <a href="#algorithms">Face Recognition 128-D</a>
+                <a href="#algorithms">FaceAPI 128-D &amp; Landmarks</a>
+                <a href="#algorithms">YOLO26 &amp; COCO-SSD</a>
                 <a href="#about">Môi trường thi an toàn</a>
               </div>
               <div className="eg-fl-col">

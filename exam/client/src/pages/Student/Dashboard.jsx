@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { apiRequest } from '../../services/api';
-import { captureFrameFromVideo, captureDownscaledCanvas } from '../../services/vision';
+import { captureFrameFromVideo, captureDownscaledCanvas, buildNormalizedDetections } from '../../services/vision';
 import {
   loadFaceModels,
   extractFaceDescriptor,
@@ -12,10 +12,12 @@ import {
 import {
   loadObjectDetectionModel,
   detectPhonesInFrame,
-  createPhoneStabilityTracker
+  createPhoneStabilityTracker,
+  isYoloLikelyOnline
 } from '../../services/objectDetection';
 import ChangePasswordModal from '../../components/ChangePasswordModal';
 import AttemptDetailModal from '../../components/AttemptDetailModal';
+import DetectionOverlay from '../../components/DetectionOverlay';
 import './Dashboard.css';
 
 export default function StudentDashboard({ authData, onStartExam, onLogout }) {
@@ -190,8 +192,25 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
   const [cameraError, setCameraError] = useState('');
   const [cameraFaceCheck, setCameraFaceCheck] = useState({ status: 'idle', message: '', similarity: null });
   const [cameraPhoneCheck, setCameraPhoneCheck] = useState({ status: 'idle', message: '', confidence: 0, count: 0, engine: '' });
+  // Chỉ cập nhật React state khi nội dung thực sự thay đổi -> vòng AI chạy 15-20 lần/giây mà không re-render thừa
+  const setFaceCheckIfChanged = (next) =>
+    setCameraFaceCheck((prev) =>
+      prev.status === next.status && prev.message === next.message && prev.similarity === next.similarity
+        ? prev
+        : next
+    );
+  const setPhoneCheckIfChanged = (next) =>
+    setCameraPhoneCheck((prev) =>
+      prev.status === next.status &&
+      prev.message === next.message &&
+      prev.confidence === next.confidence &&
+      prev.count === next.count &&
+      prev.engine === next.engine
+        ? prev
+        : next
+    );
   const videoRef = useRef(null);
-  const overlayCanvasRef = useRef(null);
+  const testCamOverlayRef = useRef(null);
   const streamRef = useRef(null);
   const profileRefDescriptorsRef = useRef([]);
   const faceTrackerRef = useRef(createFaceStabilityTracker());
@@ -237,152 +256,17 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
     };
   }, [cameraActive, activeTab, profileImageUrl]);
 
-  // Ref lưu trạng thái mục tiêu & tọa độ nội suy 60fps để khung khuôn mặt di chuyển mượt như nước
+  // Ref lưu trạng thái mục tiêu & tọa độ nội suy 60fps để cả khung khuôn mặt và khung điện thoại di chuyển mượt mà
   const overlayTargetRef = useRef({ face: null, phone: null });
   const smoothFaceBoxesRef = useRef([]);
+  const smoothPhoneBoxesRef = useRef([]);
 
   const clearOverlayCanvas = () => {
     overlayTargetRef.current = { face: null, phone: null };
     smoothFaceBoxesRef.current = [];
-    const canvas = overlayCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    smoothPhoneBoxesRef.current = [];
+    testCamOverlayRef.current?.updateDetections([], 640, 480);
   };
-
-  // Vòng lặp vẽ Canvas 60 FPS với nội suy tuyến tính (lerp) + khung góc bo tròn chuẩn FaceID
-  useEffect(() => {
-    if (!cameraActive || activeTab !== 'rules') return;
-    let rafId = null;
-
-    const drawCornerReticle = (ctx, x, y, w, h, color, label) => {
-      const cornerLen = Math.max(14, Math.min(26, Math.min(w, h) * 0.22));
-      ctx.save();
-      ctx.fillStyle = color === '#16a34a' ? 'rgba(22, 163, 74, 0.06)' : 'rgba(220, 38, 38, 0.08)';
-      ctx.fillRect(x, y, w, h);
-
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3.2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x, y + cornerLen);
-      ctx.lineTo(x, y);
-      ctx.lineTo(x + cornerLen, y);
-      ctx.moveTo(x + w - cornerLen, y);
-      ctx.lineTo(x + w, y);
-      ctx.lineTo(x + w, y + cornerLen);
-      ctx.moveTo(x + w, y + h - cornerLen);
-      ctx.lineTo(x + w, y + h);
-      ctx.lineTo(x + w - cornerLen, y + h);
-      ctx.moveTo(x + cornerLen, y + h);
-      ctx.lineTo(x, y + h);
-      ctx.lineTo(x, y + h - cornerLen);
-      ctx.stroke();
-
-      if (label) {
-        ctx.font = '600 12.5px Inter, system-ui, sans-serif';
-        const padX = 8;
-        const textW = ctx.measureText(label).width;
-        const tagW = textW + padX * 2;
-        const tagH = 22;
-        const tagX = Math.max(4, Math.min(ctx.canvas.width - tagW - 4, x));
-        const tagY = y > tagH + 6 ? y - tagH - 6 : Math.min(ctx.canvas.height - tagH - 4, y + 6);
-        const r = 5;
-
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.moveTo(tagX + r, tagY);
-        ctx.lineTo(tagX + tagW - r, tagY);
-        ctx.quadraticCurveTo(tagX + tagW, tagY, tagX + tagW, tagY + r);
-        ctx.lineTo(tagX + tagW, tagY + tagH - r);
-        ctx.quadraticCurveTo(tagX + tagW, tagY + tagH, tagX + tagW - r, tagY + tagH);
-        ctx.lineTo(tagX + r, tagY + tagH);
-        ctx.quadraticCurveTo(tagX, tagY + tagH, tagX, tagY + tagH - r);
-        ctx.lineTo(tagX, tagY + r);
-        ctx.quadraticCurveTo(tagX, tagY, tagX + r, tagY);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(label, tagX + padX, tagY + 15);
-      }
-      ctx.restore();
-    };
-
-    const renderFrame = () => {
-      const video = videoRef.current;
-      const canvas = overlayCanvasRef.current;
-      if (video && canvas && video.videoWidth > 0 && video.videoHeight > 0) {
-        const vw = video.videoWidth;
-        const vh = video.videoHeight;
-        if (canvas.width !== vw || canvas.height !== vh) {
-          canvas.width = vw;
-          canvas.height = vh;
-        }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, vw, vh);
-          const { face: faceResult, phone: phoneResult } = overlayTargetRef.current;
-
-          const targetBoxes = faceResult?.boxes || [];
-          if (targetBoxes.length === 0) {
-            smoothFaceBoxesRef.current = [];
-          } else {
-            const alpha = 0.28;
-            if (smoothFaceBoxesRef.current.length !== targetBoxes.length) {
-              smoothFaceBoxesRef.current = targetBoxes.map((b) => ({ ...b }));
-            } else {
-              smoothFaceBoxesRef.current = targetBoxes.map((tb, idx) => {
-                const cb = smoothFaceBoxesRef.current[idx];
-                return {
-                  x: cb.x + (tb.x - cb.x) * alpha,
-                  y: cb.y + (tb.y - cb.y) * alpha,
-                  width: cb.width + (tb.width - cb.width) * alpha,
-                  height: cb.height + (tb.height - cb.height) * alpha
-                };
-              });
-            }
-
-            const isOk = faceResult.status === 'match';
-            const isTurnedAway = faceResult.status === 'turned_away';
-            const faceColor = isOk ? '#16a34a' : isTurnedAway ? '#f59e0b' : '#ef4444';
-            smoothFaceBoxesRef.current.forEach((b, idx) => {
-              let faceLabel = 'Khuôn mặt';
-              if (faceResult.status === 'multiple_faces') {
-                faceLabel = `Người #${idx + 1} (Nhiều người)`;
-              } else if (isOk) {
-                faceLabel = typeof faceResult.similarity === 'number'
-                  ? `Đúng thí sinh · ${faceResult.similarity}%`
-                  : '1 khuôn mặt hợp lệ';
-              } else if (isTurnedAway) {
-                faceLabel = 'NHÌN THẲNG CAMERA';
-              } else if (faceResult.status === 'mismatch') {
-                faceLabel = typeof faceResult.similarity === 'number'
-                  ? `SAI KHUÔN MẶT · ${faceResult.similarity}%`
-                  : 'SAI KHUÔN MẶT';
-              }
-              const mirroredX = vw - b.x - b.width;
-              drawCornerReticle(ctx, mirroredX, b.y, b.width, b.height, faceColor, faceLabel);
-            });
-          }
-
-          if (phoneResult?.phoneDetected && Array.isArray(phoneResult.phones)) {
-            phoneResult.phones.forEach((ph) => {
-              const [bx, by, bw, bh] = ph.bbox;
-              const mirroredX = vw - bx - bw;
-              drawCornerReticle(ctx, mirroredX, by, bw, bh, '#dc2626', `ĐIỆN THOẠI · ${ph.confidence}%`);
-            });
-          }
-        }
-      }
-      rafId = requestAnimationFrame(renderFrame);
-    };
-
-    rafId = requestAnimationFrame(renderFrame);
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, [cameraActive, activeTab]);
 
   useEffect(() => {
     profileRefDescriptorsRef.current = profileRefDescriptors;
@@ -397,7 +281,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 480, height: 360 },
+        video: {
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          facingMode: 'user',
+          frameRate: { ideal: 60 }
+        },
         audio: true
       });
       streamRef.current = stream;
@@ -407,12 +296,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       setCameraActive(true);
       faceTrackerRef.current.reset();
       phoneTrackerRef.current.reset();
-      setCameraFaceCheck({
+      setFaceCheckIfChanged({
         status: 'checking',
         message: 'Đang kiểm tra và đối chiếu khuôn mặt với ảnh hồ sơ...',
         similarity: null
       });
-      setCameraPhoneCheck({
+      setPhoneCheckIfChanged({
         status: 'checking',
         message: 'Đang khởi động AI phát hiện điện thoại...',
         confidence: 0,
@@ -438,43 +327,55 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
     faceTrackerRef.current.reset();
     phoneTrackerRef.current.reset();
     setCameraActive(false);
-    setCameraFaceCheck({ status: 'idle', message: '', similarity: null });
-    setCameraPhoneCheck({ status: 'idle', message: '', confidence: 0, count: 0, engine: '' });
+    setFaceCheckIfChanged({ status: 'idle', message: '', similarity: null });
+    setPhoneCheckIfChanged({ status: 'idle', message: '', confidence: 0, count: 0, engine: '' });
   };
 
-  // Chu kỳ 3 nhịp mượt mà (~160ms/nhịp):
-  // Nhịp 0: Đối chiếu 128-D đầy đủ | Nhịp 1: Bám tọa độ khuôn mặt siêu nhanh (~12ms) | Nhịp 2: Quét điện thoại
+  // Tách 2 luồng độc lập:
+  // - Luồng A (Khuôn mặt ~130ms/nhịp, đối chiếu 128-D mỗi 5 nhịp) -> bám mặt siêu mượt kể cả khi cầm điện thoại
+  // - Luồng B (Điện thoại ~200ms khi YOLO26 online, ~380ms khi COCO-SSD dự phòng) -> không chặn luồng khuôn mặt
   useEffect(() => {
     if (!cameraActive || activeTab !== 'rules') return;
     let cancelled = false;
-    let timerId = null;
-    let step = 0;
+    let faceTimerId = null;
+    let phoneTimerId = null;
+    let faceTick = 0;
+    let lastFullVerifyAt = 0;
+    let webglBusy = false;
     let lastSmoothFace = null;
     let lastSmoothPhone = null;
     let phoneAlertCount = 0;
     let wasPhoneDetected = false;
 
-    const loopCheck = async () => {
+    const pushTestCamOverlay = (video) => {
+      if (!video || !testCamOverlayRef.current) return;
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 480;
+      const dets = buildNormalizedDetections(lastSmoothFace, lastSmoothPhone, vw, vh);
+      testCamOverlayRef.current.updateDetections(dets, vw, vh);
+    };
+
+    const runFaceLoop = async () => {
       if (cancelled) return;
-      if (videoRef.current && videoRef.current.readyState >= 2) {
+      const video = videoRef.current;
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && !webglBusy) {
+        webglBusy = true;
         try {
-          const phase = step % 3;
-          if (phase === 0) {
-            const rawFace = await verifyVideoFrameRealtime(
-              videoRef.current,
-              profileRefDescriptorsRef.current
-            );
+          if (Date.now() - lastFullVerifyAt >= 600) {
+            const rawFace = await verifyVideoFrameRealtime(video, profileRefDescriptorsRef.current);
+            lastFullVerifyAt = Date.now();
             if (!cancelled && rawFace) {
               lastSmoothFace = faceTrackerRef.current.evaluate(rawFace);
               overlayTargetRef.current.face = lastSmoothFace;
-              setCameraFaceCheck({
+              pushTestCamOverlay(video);
+              setFaceCheckIfChanged({
                 status: lastSmoothFace.status || 'checking',
                 message: lastSmoothFace.message || '',
                 similarity: typeof lastSmoothFace.similarity === 'number' ? lastSmoothFace.similarity : null
               });
             }
-          } else if (phase === 1) {
-            const fast = await trackFaceBoxesFast(videoRef.current);
+          } else {
+            const fast = await trackFaceBoxesFast(video);
             if (!cancelled && fast) {
               if (fast.faceCount === 0) {
                 lastSmoothFace = faceTrackerRef.current.evaluate({
@@ -485,7 +386,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                   message: 'Không phát hiện khuôn mặt trong khung hình! Vui lòng ngồi chính diện trước camera.'
                 });
                 overlayTargetRef.current.face = lastSmoothFace;
-                setCameraFaceCheck({
+                pushTestCamOverlay(video);
+                setFaceCheckIfChanged({
                   status: 'no_face',
                   message: lastSmoothFace.message,
                   similarity: 0
@@ -499,7 +401,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                   message: `Cảnh báo: Phát hiện ${fast.faceCount} người trong khung hình! Quy chế chỉ cho phép 1 thí sinh duy nhất.`
                 });
                 overlayTargetRef.current.face = lastSmoothFace;
-                setCameraFaceCheck({
+                pushTestCamOverlay(video);
+                setFaceCheckIfChanged({
                   status: 'multiple_faces',
                   message: lastSmoothFace.message,
                   similarity: 0
@@ -507,52 +410,81 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
               } else if (lastSmoothFace && fast.boxes.length === 1) {
                 lastSmoothFace = { ...lastSmoothFace, boxes: fast.boxes };
                 overlayTargetRef.current.face = lastSmoothFace;
-              }
-            }
-          } else {
-            const rawPhone = await detectPhonesInFrame(videoRef.current);
-            if (!cancelled && rawPhone) {
-              lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
-              overlayTargetRef.current.phone = lastSmoothPhone;
-              if (lastSmoothPhone.phoneDetected && !wasPhoneDetected) {
-                phoneAlertCount += 1;
-              }
-              wasPhoneDetected = Boolean(lastSmoothPhone.phoneDetected);
-
-              if (lastSmoothPhone.phoneDetected) {
-                setCameraPhoneCheck({
-                  status: 'detected',
-                  message: lastSmoothPhone.message,
-                  confidence: lastSmoothPhone.maxConfidence || 0,
-                  count: phoneAlertCount,
-                  engine: lastSmoothPhone.engine || ''
-                });
-              } else {
-                setCameraPhoneCheck({
-                  status: 'clear',
-                  message: 'Không phát hiện điện thoại trong khung hình.',
-                  confidence: 0,
-                  count: phoneAlertCount,
-                  engine: lastSmoothPhone.engine || ''
-                });
+                pushTestCamOverlay(video);
               }
             }
           }
-
-          step += 1;
+          faceTick += 1;
         } catch {
           // Chờ mô hình nạp xong
+        } finally {
+          webglBusy = false;
         }
       }
       if (!cancelled) {
-        timerId = setTimeout(loopCheck, 160);
+        faceTimerId = setTimeout(runFaceLoop, 50);
       }
     };
 
-    timerId = setTimeout(loopCheck, 220);
+    const runPhoneLoop = async () => {
+      if (cancelled) return;
+      const video = videoRef.current;
+      const useYoloServer = isYoloLikelyOnline();
+
+      if (video && video.readyState >= 2 && video.videoWidth > 0) {
+        if (!useYoloServer && webglBusy) {
+          phoneTimerId = setTimeout(runPhoneLoop, 90);
+          return;
+        }
+        if (!useYoloServer) webglBusy = true;
+        try {
+          const rawPhone = await detectPhonesInFrame(video);
+          if (!cancelled && rawPhone) {
+            lastSmoothPhone = phoneTrackerRef.current.evaluate(rawPhone);
+            overlayTargetRef.current.phone = lastSmoothPhone;
+            pushTestCamOverlay(video);
+            if (lastSmoothPhone.phoneDetected && !wasPhoneDetected) {
+              phoneAlertCount += 1;
+            }
+            wasPhoneDetected = Boolean(lastSmoothPhone.phoneDetected);
+
+            if (lastSmoothPhone.phoneDetected) {
+              setPhoneCheckIfChanged({
+                status: 'detected',
+                message: lastSmoothPhone.message,
+                confidence: lastSmoothPhone.maxConfidence || 0,
+                count: phoneAlertCount,
+                engine: lastSmoothPhone.engine || ''
+              });
+            } else {
+              setPhoneCheckIfChanged({
+                status: 'clear',
+                message: 'Không phát hiện điện thoại trong khung hình.',
+                confidence: 0,
+                count: phoneAlertCount,
+                engine: lastSmoothPhone.engine || ''
+              });
+            }
+          }
+        } catch {
+          // Chờ mô hình nạp xong
+        } finally {
+          if (!useYoloServer) webglBusy = false;
+        }
+      }
+
+      if (!cancelled) {
+        phoneTimerId = setTimeout(runPhoneLoop, isYoloLikelyOnline() ? 40 : 300);
+      }
+    };
+
+    faceTimerId = setTimeout(runFaceLoop, 180);
+    phoneTimerId = setTimeout(runPhoneLoop, 320);
+
     return () => {
       cancelled = true;
-      if (timerId) clearTimeout(timerId);
+      if (faceTimerId) clearTimeout(faceTimerId);
+      if (phoneTimerId) clearTimeout(phoneTimerId);
     };
   }, [cameraActive, activeTab]);
 
@@ -576,7 +508,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: 'user' },
+        video: {
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          facingMode: 'user',
+          frameRate: { ideal: 60 }
+        },
         audio: false
       });
       enrollStreamRef.current = stream;
@@ -610,8 +547,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
       return;
     }
 
-    // Chụp ngay khung hình gọn nhẹ (<= 640px) và canvas phân tích (<= 480px) để phản hồi tức thì
-    const imgData = captureFrameFromVideo(videoEl, 640, 0.82);
+    // Chụp ngay khung hình chất lượng tối đa (<= 1920px, 0.94) và canvas phân tích AI gọn (<= 480px)
+    const imgData = captureFrameFromVideo(videoEl, 1920, 0.94);
     const frozenCanvas = captureDownscaledCanvas(videoEl, 480);
     if (!imgData || !frozenCanvas) {
       setEnrollError('Không thể chụp ảnh từ Camera. Vui lòng thử lại.');
@@ -1088,11 +1025,32 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
               <div className="eg-student-open-sessions-grid">
                 {openSessions.map((ses) => {
                   const sec = ses.security_config || {};
+                  const matchedAttempt = recentAttempts.find(
+                    (a) =>
+                      (ses.session_id && String(a.session_id) === String(ses.session_id)) ||
+                      (ses.id && String(a.session_id) === String(ses.id)) ||
+                      (ses.session_code && a.session_code === ses.session_code)
+                  );
+                  const attStatus = matchedAttempt?.status || null;
+                  const isForceSubmitted = attStatus === 'FORCE_SUBMITTED';
+                  const isSubmitted = attStatus === 'SUBMITTED';
+                  const isInProgress = attStatus === 'IN_PROGRESS';
+                  const isFinished = isSubmitted || isForceSubmitted;
+                  const matchedAttemptId = matchedAttempt?.attempt_id || matchedAttempt?.id;
+
                   return (
                     <div key={ses.id || ses.session_id} className="eg-student-session-card">
                       <div className="eg-student-card-top">
                         <span className="eg-session-code-tag">{ses.session_code}</span>
-                        <span className="eg-status-tag is-open">● Đang mở phòng thi</span>
+                        {isForceSubmitted ? (
+                          <span className="eg-status-tag is-force-submitted">Bị thu bài</span>
+                        ) : isSubmitted ? (
+                          <span className="eg-status-tag is-submitted">Đã nộp bài</span>
+                        ) : isInProgress ? (
+                          <span className="eg-status-tag is-open">● Đang làm bài</span>
+                        ) : (
+                          <span className="eg-status-tag is-open">● Đang mở phòng thi</span>
+                        )}
                       </div>
 
                       <h3 className="eg-student-card-title">{ses.title}</h3>
@@ -1117,6 +1075,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                           <span className="eg-meta-label">Khung giờ ca thi:</span>
                           <span>{ses.time_range || '08:00 - 09:30'}</span>
                         </div>
+                        {isFinished && matchedAttempt?.total_score != null && (
+                          <div className="eg-student-meta-item">
+                            <span className="eg-meta-label">Điểm ghi nhận:</span>
+                            <strong>{matchedAttempt.total_score} / 10.00</strong>
+                          </div>
+                        )}
                       </div>
 
                       {/* Tiêu chí bảo mật AI */}
@@ -1133,13 +1097,28 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                       </div>
 
                       <div className="eg-student-card-actions">
-                        <button
-                          type="button"
-                          className="eg-student-enter-btn"
-                          onClick={() => handleEnterExam(ses)}
-                        >
-                          Vào phòng thi ngay →
-                        </button>
+                        {isFinished ? (
+                          <button
+                            type="button"
+                            className="eg-student-enter-btn"
+                            style={{
+                              background: isForceSubmitted ? '#fef2f2' : '#f5f3ff',
+                              color: isForceSubmitted ? '#991b1b' : '#6d28d9',
+                              border: `1px solid ${isForceSubmitted ? '#fca5a5' : '#ddd6fe'}`
+                            }}
+                            onClick={() => matchedAttemptId && setSelectedAttemptId(matchedAttemptId)}
+                          >
+                            {isForceSubmitted ? 'Bị thu bài · Xem chi tiết' : 'Đã nộp bài · Xem chi tiết'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="eg-student-enter-btn"
+                            onClick={() => handleEnterExam(ses)}
+                          >
+                            {isInProgress ? 'Tiếp tục làm bài →' : 'Vào phòng thi ngay →'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1264,8 +1243,20 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                           </span>
                         </td>
                         <td>
-                          <span className={`eg-status-tag ${att.status === 'SUBMITTED' ? 'is-completed' : 'is-open'}`}>
-                            {att.status_label || (att.status === 'SUBMITTED' ? 'Đã hoàn thành' : 'Đang làm bài')}
+                          <span
+                            className={`eg-status-tag ${
+                              att.status === 'FORCE_SUBMITTED'
+                                ? 'is-force-submitted'
+                                : att.status === 'SUBMITTED'
+                                  ? 'is-submitted'
+                                  : 'is-open'
+                            }`}
+                          >
+                            {att.status === 'FORCE_SUBMITTED'
+                              ? 'Bị thu bài'
+                              : att.status === 'SUBMITTED'
+                                ? 'Đã nộp bài'
+                                : att.status_label || 'Đang làm bài'}
                           </span>
                         </td>
                         <td>
@@ -1323,10 +1314,12 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                     className={`eg-device-video ${cameraActive ? 'is-active' : ''}`}
                   />
                   {cameraActive && (
-                    <canvas
-                      ref={overlayCanvasRef}
-                      className="eg-device-overlay-canvas"
-                      aria-hidden="true"
+                    <DetectionOverlay
+                      ref={testCamOverlayRef}
+                      objectFit="cover"
+                      compact={false}
+                      mirrored={true}
+                      enabled={true}
                     />
                   )}
                   {!cameraActive && (
@@ -1526,8 +1519,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                     </svg>
                   </div>
                   <div>
-                    <strong>Không chuyển tab hoặc mở ứng dụng ngoài:</strong>
-                    <p>Hệ thống tự động phát hiện chuyển tab (`TAB_SWITCH`) và đếm số lần vi phạm.</p>
+                    <strong>Không chuyển tab hoặc thu nhỏ trình duyệt:</strong>
+                    <p>Hệ thống đánh dấu trạng thái không có mặt tại phòng thi và đếm chính xác số lần chuyển tab hoặc thu nhỏ cửa sổ (`TAB_SWITCH`).</p>
                   </div>
                 </li>
                 <li>
@@ -1537,8 +1530,8 @@ export default function StudentDashboard({ authData, onStartExam, onLogout }) {
                     </svg>
                   </div>
                   <div>
-                    <strong>Khóa toàn màn hình &amp; chống sao chép:</strong>
-                    <p>Trình duyệt sẽ tự động khóa toàn màn hình, vô hiệu hóa copy/paste và cảnh báo ngay nếu có ứng dụng thứ 3 đè lên màn hình thi.</p>
+                    <strong>Khóa toàn màn hình, chống sao chép &amp; cấm điện thoại:</strong>
+                    <p>Trình duyệt khóa toàn màn hình, vô hiệu hóa copy/paste/chuột phải và AI tự động phát hiện điện thoại, khuôn mặt lạ kèm chụp ảnh bằng chứng.</p>
                   </div>
                 </li>
               </ul>

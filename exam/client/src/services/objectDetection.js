@@ -1,14 +1,20 @@
 let cocoModel = null;
 let cocoLoadingPromise = null;
 
-// Trạng thái YOLOv8 Python backend (ưu tiên số 1)
+// Trạng thái YOLO26 Python backend (ưu tiên số 1)
 let yoloOfflineUntil = 0;
+let yoloBinarySupported = true;
 let yoloCaptureCanvas = null;
+let cocoScratchCanvas = null;
 
-// Ngưỡng chặt cho lớp 'cell phone' duy nhất khi dự phòng bằng COCO-SSD trình duyệt
-const PHONE_MIN_SCORE = 0.52;
-const PHONE_HIGH_CONF_SCORE = 0.68;
+// Ngưỡng tối ưu cho lớp 'cell phone' khi dự phòng bằng COCO-SSD trình duyệt
+const PHONE_MIN_SCORE = 0.45;
+const PHONE_HIGH_CONF_SCORE = 0.62;
 const COMPETING_NON_PHONE_CLASSES = new Set(['handbag', 'book', 'suitcase', 'backpack', 'wallet', 'purse']);
+
+export function isYoloLikelyOnline() {
+  return Date.now() >= yoloOfflineUntil;
+}
 
 /**
  * Kiểm tra nhanh xem dịch vụ YOLOv8 Python có đang hoạt động không
@@ -73,10 +79,42 @@ async function loadCocoSsdFallbackModel() {
 }
 
 /**
- * Nén khung hình nhẹ (~480px JPEG) để gửi qua YOLOv8 Python trong < 5ms
+ * Nén khung hình bất đồng bộ sang JPEG Blob (~384px, 0.64) không chặn luồng UI chính
+ * để gửi thẳng nhị phân tới YOLO26 Python (/api/ai/detect-phone-bin).
+ */
+function captureCompactJpegBlob(mediaElement, origW, origH) {
+  // YOLO26 letterbox về 384px nên chỉ cần gửi ~480px: nén JPEG nhanh hơn, upload nhẹ hơn ~45%
+  const maxDim = 480;
+  const scale = Math.min(1, maxDim / Math.max(origW, origH, 1));
+  const tw = Math.max(1, Math.round(origW * scale));
+  const th = Math.max(1, Math.round(origH * scale));
+
+  if (!yoloCaptureCanvas) {
+    yoloCaptureCanvas = document.createElement('canvas');
+  }
+  if (yoloCaptureCanvas.width !== tw || yoloCaptureCanvas.height !== th) {
+    yoloCaptureCanvas.width = tw;
+    yoloCaptureCanvas.height = th;
+  }
+  const ctx = yoloCaptureCanvas.getContext('2d');
+  if (!ctx) return Promise.resolve(null);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(mediaElement, 0, 0, tw, th);
+
+  if (typeof yoloCaptureCanvas.toBlob === 'function') {
+    return new Promise((resolve) => {
+      yoloCaptureCanvas.toBlob((blob) => resolve(blob || null), 'image/jpeg', 0.82);
+    });
+  }
+  return Promise.resolve(null);
+}
+
+/**
+ * Dự phòng base64 JSON nếu trình duyệt không hỗ trợ toBlob hoặc backend cũ chưa bật /detect-phone-bin
  */
 function captureCompactJpeg(mediaElement, origW, origH) {
-  const maxDim = 480;
+  const maxDim = 384;
   const scale = Math.min(1, maxDim / Math.max(origW, origH, 1));
   const tw = Math.max(1, Math.round(origW * scale));
   const th = Math.max(1, Math.round(origH * scale));
@@ -91,27 +129,51 @@ function captureCompactJpeg(mediaElement, origW, origH) {
   const ctx = yoloCaptureCanvas.getContext('2d');
   if (!ctx) return null;
   ctx.drawImage(mediaElement, 0, 0, tw, th);
-  return yoloCaptureCanvas.toDataURL('image/jpeg', 0.72);
+  return yoloCaptureCanvas.toDataURL('image/jpeg', 0.62);
 }
 
 /**
- * Gọi YOLOv8 Python (/api/ai/detect-phone) — trả về null nếu dịch vụ offline để fallback COCO-SSD
+ * Gọi YOLO26 Python — ưu tiên truyền nhị phân /api/ai/detect-phone-bin, tự fallback sang JSON nếu cần
  */
 async function detectPhoneViaYolo(mediaElement, origW, origH) {
   if (Date.now() < yoloOfflineUntil) return null;
 
   try {
-    const image = captureCompactJpeg(mediaElement, origW, origH);
-    if (!image) return null;
-
+    let res = null;
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 1600);
-    const res = await fetch('/api/ai/detect-phone', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image, origWidth: origW, origHeight: origH }),
-      signal: controller.signal
-    });
+    const tid = setTimeout(() => controller.abort(), 1450);
+
+    if (yoloBinarySupported) {
+      const blob = await captureCompactJpegBlob(mediaElement, origW, origH);
+      if (blob) {
+        res = await fetch(`/api/ai/detect-phone-bin?w=${Math.round(origW)}&h=${Math.round(origH)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/jpeg' },
+          body: blob,
+          signal: controller.signal
+        });
+        if (res.status === 404) {
+          // Backend cũ chưa có endpoint binary -> chuyển sang JSON cho các lần sau
+          yoloBinarySupported = false;
+          res = null;
+        }
+      }
+    }
+
+    if (!res) {
+      const image = captureCompactJpeg(mediaElement, origW, origH);
+      if (!image) {
+        clearTimeout(tid);
+        return null;
+      }
+      res = await fetch('/api/ai/detect-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image, origWidth: origW, origHeight: origH }),
+        signal: controller.signal
+      });
+    }
+
     clearTimeout(tid);
 
     if (!res.ok) {
@@ -223,9 +285,41 @@ export async function detectPhonesInFrame(mediaElement) {
     return yoloResult;
   }
 
-  // 2. Tự động dự phòng sang COCO-SSD trình duyệt khi YOLOv8 offline
+  // 2. Tự động dự phòng sang COCO-SSD trình duyệt khi YOLO26 offline (thu nhỏ 320px để GPU nhẹ & mượt)
   const model = await loadCocoSsdFallbackModel();
-  const predictions = await model.detect(mediaElement, 10, 0.35);
+  const cocoMaxDim = 320;
+  const cocoScale = Math.min(1, cocoMaxDim / Math.max(frameW, frameH, 1));
+  const cw = Math.max(1, Math.round(frameW * cocoScale));
+  const ch = Math.max(1, Math.round(frameH * cocoScale));
+  let detectInput = mediaElement;
+  let invX = 1;
+  let invY = 1;
+
+  if (typeof document !== 'undefined' && cocoScale < 1) {
+    if (!cocoScratchCanvas) cocoScratchCanvas = document.createElement('canvas');
+    if (cocoScratchCanvas.width !== cw || cocoScratchCanvas.height !== ch) {
+      cocoScratchCanvas.width = cw;
+      cocoScratchCanvas.height = ch;
+    }
+    const cctx = cocoScratchCanvas.getContext('2d');
+    if (cctx) {
+      cctx.drawImage(mediaElement, 0, 0, cw, ch);
+      detectInput = cocoScratchCanvas;
+      invX = frameW / cw;
+      invY = frameH / ch;
+    }
+  }
+
+  const rawPredictions = await model.detect(detectInput, 10, 0.34);
+  const predictions = rawPredictions.map((p) => ({
+    ...p,
+    bbox: [
+      p.bbox[0] * invX,
+      p.bbox[1] * invY,
+      p.bbox[2] * invX,
+      p.bbox[3] * invY
+    ]
+  }));
 
   const competingBoxes = predictions.filter((p) =>
     COMPETING_NON_PHONE_CLASSES.has(String(p.class || '').toLowerCase())
@@ -266,12 +360,12 @@ export async function detectPhonesInFrame(mediaElement) {
     const areaRatio = (bw * bh) / frameArea;
     const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
 
-    if (areaRatio < 0.012 || areaRatio > 0.38) continue;
-    if (aspect < 1.22 && score < 0.72) continue;
-    if (aspect > 3.2) continue;
+    if (areaRatio < 0.008 || areaRatio > 0.52) continue;
+    if (aspect < 1.12 && score < 0.62) continue;
+    if (aspect > 3.5) continue;
 
     const overlappedCompeting = competingBoxes.some(
-      (comp) => computeIoU(pred.bbox, comp.bbox) > 0.42 && comp.score >= score - 0.12
+      (comp) => computeIoU(pred.bbox, comp.bbox) > 0.46 && comp.score >= score - 0.10
     );
     if (overlappedCompeting) continue;
 
@@ -305,47 +399,98 @@ export async function detectPhonesInFrame(mediaElement) {
 }
 
 /**
- * Bộ ổn định phát hiện điện thoại chống báo giả:
- * - Với YOLOv8: bắt tức thì nếu >= 55%, hoặc 2 khung hình liên tiếp nếu 42% - 54%
- * - Với COCO-SSD dự phòng: bắt tức thì nếu >= 68%, hoặc 3 khung hình liên tiếp nếu 52% - 67%
+ * Bộ ổn định phát hiện điện thoại chống báo giả & chống rung khung:
+ * - Với YOLO26: bắt tức thì nếu >= 54%, hoặc 2 khung hình liên tiếp nếu 34% - 53%
+ * - Với COCO-SSD dự phòng: bắt tức thì nếu >= 62%, hoặc 2 khung hình liên tiếp nếu 45% - 61%
+ * - Dung sai 1 khung hình lỡ nhịp (khi điện thoại di chuyển nhanh gần mặt) + làm mượt EMA tọa độ bbox
  */
 export function createPhoneStabilityTracker() {
   let consecutiveHits = 0;
+  let consecutiveMisses = 0;
   let lastConfirmedAt = 0;
   let lastConfirmedResult = null;
-  const HOLD_MS = 900;
+  let smoothedPhones = [];
+  const HOLD_MS = 1100;
+
+  const smoothPhoneList = (rawPhones = []) => {
+    if (!Array.isArray(rawPhones) || rawPhones.length === 0) {
+      smoothedPhones = [];
+      return [];
+    }
+    // Lớp phủ đã nội suy 60fps nên EMA ở đây chỉ lọc rung nhẹ, ưu tiên bám sát vị trí mới (ít trễ)
+    const alpha = 0.78;
+    const next = rawPhones.map((p) => {
+      const match = smoothedPhones.find((sp) => computeIoU(sp.bbox, p.bbox) > 0.2);
+      if (!match) return { ...p, bbox: [...p.bbox] };
+      return {
+        ...p,
+        bbox: [
+          match.bbox[0] + (p.bbox[0] - match.bbox[0]) * alpha,
+          match.bbox[1] + (p.bbox[1] - match.bbox[1]) * alpha,
+          match.bbox[2] + (p.bbox[2] - match.bbox[2]) * alpha,
+          match.bbox[3] + (p.bbox[3] - match.bbox[3]) * alpha
+        ]
+      };
+    });
+    smoothedPhones = next;
+    return next;
+  };
 
   return {
     reset() {
       consecutiveHits = 0;
+      consecutiveMisses = 0;
       lastConfirmedAt = 0;
       lastConfirmedResult = null;
+      smoothedPhones = [];
     },
     evaluate(rawResult) {
       const now = Date.now();
       const isYolo = String(rawResult?.engine || '').startsWith('YOLO');
-      const highThreshold = isYolo ? 55 : 68;
-      const minConsecutive = isYolo ? 2 : 3;
+      const highThreshold = isYolo ? 54 : 62;
+      const minConsecutive = 2;
 
       if (rawResult?.phoneDetected) {
         consecutiveHits += 1;
+        consecutiveMisses = 0;
         if (rawResult.maxConfidence >= highThreshold || consecutiveHits >= minConsecutive) {
+          const phones = smoothPhoneList(rawResult.phones);
+          const confirmedRes = { ...rawResult, phones, confirmed: true };
           lastConfirmedAt = now;
-          lastConfirmedResult = rawResult;
-          return { ...rawResult, confirmed: true };
+          lastConfirmedResult = confirmedRes;
+          return confirmedRes;
         }
-        return { ...rawResult, phoneDetected: false, phones: [], confirmed: false, message: '' };
+        return {
+          ...rawResult,
+          phoneDetected: false,
+          phones: [],
+          objects: rawResult?.objects || [],
+          confirmed: false,
+          message: ''
+        };
       }
 
-      consecutiveHits = 0;
-      if (lastConfirmedResult && now - lastConfirmedAt < HOLD_MS) {
-        return { ...lastConfirmedResult, confirmed: true, holding: true };
+      consecutiveMisses += 1;
+      if (consecutiveMisses >= 2) {
+        consecutiveHits = 0;
       }
+
+      if (lastConfirmedResult && now - lastConfirmedAt < HOLD_MS) {
+        return {
+          ...lastConfirmedResult,
+          objects: rawResult?.objects || lastConfirmedResult.objects || [],
+          confirmed: true,
+          holding: true
+        };
+      }
+
       lastConfirmedResult = null;
+      smoothedPhones = [];
       return {
         engine: rawResult?.engine || 'NONE',
         phoneDetected: false,
         phones: [],
+        objects: rawResult?.objects || [],
         maxConfidence: 0,
         confirmed: false,
         message: ''

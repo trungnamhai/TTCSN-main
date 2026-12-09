@@ -45,7 +45,45 @@ app.get('/api/ai/health', async (req, res) => {
   }
 });
 
-// Proxy phát hiện điện thoại ưu tiên YOLOv8 Python (cổng 8000)
+// Proxy nhị phân siêu nhanh cho YOLO26 Python (không tốn chi phí base64/JSON)
+app.post(
+  '/api/ai/detect-phone-bin',
+  express.raw({ type: ['image/jpeg', 'application/octet-stream'], limit: '2mb' }),
+  async (req, res) => {
+    try {
+      const bodyBuf = req.body;
+      if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length === 0) {
+        return res.status(400).json({ ok: false, message: 'Thiếu dữ liệu ảnh nhị phân.' });
+      }
+      const qs = new URLSearchParams();
+      if (req.query?.w) qs.set('w', String(req.query.w));
+      if (req.query?.h) qs.set('h', String(req.query.h));
+      const targetUrl = `${AI_SERVICE_URL}/detect-phone-bin${qs.toString() ? `?${qs.toString()}` : ''}`;
+
+      const aiResponse = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: bodyBuf,
+        signal: AbortSignal.timeout(1500)
+      });
+      if (!aiResponse.ok) {
+        throw new Error(`AI Service HTTP ${aiResponse.status}`);
+      }
+      const data = await aiResponse.json();
+      return res.json(data);
+    } catch (err) {
+      return res.status(503).json({
+        ok: false,
+        fallback: true,
+        engine: 'OFFLINE',
+        message: 'YOLO26 Python service offline',
+        error: err.message
+      });
+    }
+  }
+);
+
+// Proxy phát hiện điện thoại ưu tiên YOLO26 Python (JSON tương thích ngược)
 app.post('/api/ai/detect-phone', async (req, res) => {
   try {
     const { image, origWidth, origHeight } = req.body || {};

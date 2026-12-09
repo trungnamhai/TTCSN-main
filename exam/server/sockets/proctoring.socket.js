@@ -85,6 +85,17 @@ module.exports = function setupProctoringSocket(io) {
       });
     });
 
+    socket.on('student:exam_submitted', (payload = {}) => {
+      if (user.role_name !== 'STUDENT') return;
+      io.to('TEACHERS').emit('teacher:attempt_updated', {
+        ...payload,
+        studentCode: user.username,
+        fullName: user.full_name || payload?.fullName || user.username,
+        status: payload.status || 'SUBMITTED',
+        timestamp: payload.submitTime || new Date().toISOString()
+      });
+    });
+
     socket.on('student:send_support_request', (payload) => {
       if (user.role_name !== 'STUDENT') return;
       io.to('TEACHERS').emit('teacher:new_support_request', {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 
 const PALETTE = {
   ok: {
@@ -39,7 +39,6 @@ function computeImageRect(containerW, containerH, frameW, frameH, objectFit) {
       renderedW = safeCH * imgRatio;
     }
   } else {
-    // 'cover'
     if (imgRatio > boxRatio) {
       renderedH = safeCH;
       renderedW = safeCH * imgRatio;
@@ -76,6 +75,8 @@ function drawDetectionBox(ctx, box, canvasW, canvasH, compact) {
   const palette = PALETTE[box.status] || PALETTE.ok;
   const { x, y, w, h, kind, label } = box;
   if (w < 6 || h < 6) return;
+  const opacity = typeof box.opacity === 'number' ? Math.max(0, Math.min(1, box.opacity)) : 1;
+  if (opacity <= 0.01) return;
 
   const isObject = kind === 'phone' || kind === 'object';
   const lineWidth = compact ? (isObject ? 2.4 : 2.2) : (isObject ? 3.2 : 2.8);
@@ -85,47 +86,40 @@ function drawDetectionBox(ctx, box, canvasW, canvasH, compact) {
   );
 
   ctx.save();
+  ctx.globalAlpha = opacity;
 
-  // Lớp phủ nhẹ bên trong khung
   ctx.fillStyle = palette.fill;
   ctx.fillRect(x, y, w, h);
 
-  // Với vật thể (điện thoại, sách/tài liệu): vẽ thêm viền mảnh toàn khung để nổi bật rõ rệt
   if (isObject) {
     ctx.strokeStyle = palette.stroke;
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.55 * opacity;
     ctx.lineWidth = compact ? 1.25 : 1.6;
     ctx.setLineDash([5, 4]);
     ctx.strokeRect(x, y, w, h);
     ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = opacity;
   }
 
-  // Khung góc bo tròn sắc nét kiểu AI Proctoring HUD
   ctx.strokeStyle = palette.stroke;
   ctx.lineWidth = lineWidth;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  // Top-left
   ctx.moveTo(x, y + cornerLen);
   ctx.lineTo(x, y);
   ctx.lineTo(x + cornerLen, y);
-  // Top-right
   ctx.moveTo(x + w - cornerLen, y);
   ctx.lineTo(x + w, y);
   ctx.lineTo(x + w, y + cornerLen);
-  // Bottom-right
   ctx.moveTo(x + w, y + h - cornerLen);
   ctx.lineTo(x + w, y + h);
   ctx.lineTo(x + w - cornerLen, y + h);
-  // Bottom-left
   ctx.moveTo(x + cornerLen, y + h);
   ctx.lineTo(x, y + h);
   ctx.lineTo(x, y + h - cornerLen);
   ctx.stroke();
 
-  // Nhãn phân loại + độ tin cậy
   if (label) {
     const fontSize = compact ? 10.5 : 12.5;
     const padX = compact ? 6 : 8;
@@ -135,9 +129,8 @@ function drawDetectionBox(ctx, box, canvasW, canvasH, compact) {
     const tagW = Math.min(canvasW - 8, textW + padX * 2);
 
     const tagX = Math.max(4, Math.min(canvasW - tagW - 4, x));
-    // Ưu tiên đặt nhãn phía trên khung; nếu sát mép trên thì đặt ngay phía dưới mép trên bên trong khung
     const preferredTop = y - tagH - 4;
-    const minTop = compact ? 26 : 34; // tránh đè lên badge LIVE STREAM góc trên
+    const minTop = compact ? 26 : 34;
     const tagY =
       preferredTop >= minTop
         ? preferredTop
@@ -157,27 +150,270 @@ function drawDetectionBox(ctx, box, canvasW, canvasH, compact) {
 
 /**
  * Lớp phủ Canvas vẽ khung khoanh nhận diện khuôn mặt & vật thể (điện thoại, tài liệu...)
- * chuẩn xác cho cả object-fit: cover (thẻ lưới camera) và object-fit: contain (modal phóng to).
+ * Hỗ trợ cập nhật trực tiếp qua ref.updateDetections(...) mà không cần React re-render,
+ * giúp đồng bộ tuyệt đối với luồng video 18-20 FPS trên màn hình Giảng viên.
  */
-export default function DetectionOverlay({
-  detections = [],
-  frameWidth = 640,
-  frameHeight = 480,
-  objectFit = 'cover',
-  compact = true,
-  mirrored = false,
-  enabled = true
-}) {
-  const canvasRef = useRef(null);
-  const currentBoxesRef = useRef([]);
-  const targetBoxesRef = useRef([]);
-  const rafRef = useRef(null);
-  const sizeRef = useRef({ w: 0, h: 0 });
+const EMPTY_DETECTIONS = [];
 
+const DetectionOverlay = forwardRef(function DetectionOverlay(
+  {
+    detections = EMPTY_DETECTIONS,
+    frameWidth = 640,
+    frameHeight = 480,
+    objectFit = 'cover',
+    compact = true,
+    mirrored = false,
+    enabled = true
+  },
+  ref
+) {
+  const canvasRef = useRef(null);
+  // Mỗi box: vị trí hiển thị (x,y,w,h) + mục tiêu (tx,ty,tw,th) + vận tốc (vx,vy) + độ mờ (opacity)
+  const tracksRef = useRef([]);
+  const rafRef = useRef(null);
+  const lastTickRef = useRef(0);
+  const sizeRef = useRef({ w: 0, h: 0 });
+  const cfgRef = useRef({
+    frameWidth,
+    frameHeight,
+    objectFit,
+    compact,
+    mirrored,
+    enabled
+  });
+
+  cfgRef.current.objectFit = objectFit;
+  cfgRef.current.compact = compact;
+  cfgRef.current.mirrored = mirrored;
+  cfgRef.current.enabled = enabled;
+
+  const renderOnce = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const { w: cw, h: ch } = sizeRef.current;
+    if (cw <= 0 || ch <= 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cfg = cfgRef.current;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (cfg.enabled && tracksRef.current.length > 0) {
+      const { offsetX, offsetY, renderedW, renderedH } = computeImageRect(
+        cw,
+        ch,
+        cfg.frameWidth,
+        cfg.frameHeight,
+        cfg.objectFit
+      );
+
+      tracksRef.current.forEach((b) => {
+        const normX = cfg.mirrored ? Math.max(0, 1 - b.x - b.w) : b.x;
+        drawDetectionBox(
+          ctx,
+          {
+            ...b,
+            x: offsetX + normX * renderedW,
+            y: offsetY + b.y * renderedH,
+            w: b.w * renderedW,
+            h: b.h * renderedH
+          },
+          cw,
+          ch,
+          cfg.compact
+        );
+      });
+    }
+    ctx.restore();
+  }, []);
+
+  // Vòng lặp 60fps: nội suy theo thời gian thực (độc lập tần số màn hình) + dự đoán chuyển động
+  // giữa 2 lần AI cập nhật, tự dừng khi mọi khung đã đứng yên để không tốn CPU
+  const tick = useCallback(
+    (ts) => {
+      rafRef.current = null;
+      const now = typeof ts === 'number' ? ts : performance.now();
+      const dt = Math.min(64, Math.max(1, now - (lastTickRef.current || now - 16)));
+      lastTickRef.current = now;
+
+      const kPos = 1 - Math.exp(-dt / 55);
+      const kSize = 1 - Math.exp(-dt / 85);
+      const PREDICT_WINDOW = 160;
+      const MAX_LEAD = 0.05;
+      let active = false;
+
+      const next = [];
+      for (const b of tracksRef.current) {
+        const sinceRaw = Math.max(0, now - b.updatedAt);
+        // Dự đoán tăng dần trong 160ms đầu rồi thu về 0 nếu AI chưa gửi khung mới (tránh trôi lệch)
+        const since =
+          sinceRaw <= PREDICT_WINDOW
+            ? sinceRaw
+            : Math.max(0, PREDICT_WINDOW - (sinceRaw - PREDICT_WINDOW));
+        const leadX = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, b.vx * since * 0.6));
+        const leadY = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, b.vy * since * 0.6));
+        const goalX = b.alive ? b.tx + leadX : b.tx;
+        const goalY = b.alive ? b.ty + leadY : b.ty;
+
+        const nx = b.x + (goalX - b.x) * kPos;
+        const ny = b.y + (goalY - b.y) * kPos;
+        const nw = b.w + (b.tw - b.w) * kSize;
+        const nh = b.h + (b.th - b.h) * kSize;
+        const opacity = b.alive
+          ? Math.min(1, b.opacity + dt / 120)
+          : Math.max(0, b.opacity - dt / 200);
+
+        if (!b.alive && opacity <= 0) continue;
+
+        const delta = Math.max(
+          Math.abs(goalX - nx),
+          Math.abs(goalY - ny),
+          Math.abs(b.tw - nw),
+          Math.abs(b.th - nh)
+        );
+        if (
+          delta > 0.0006 ||
+          (b.alive && opacity < 1) ||
+          !b.alive ||
+          (b.alive && sinceRaw < PREDICT_WINDOW * 2 && (b.vx !== 0 || b.vy !== 0))
+        ) {
+          active = true;
+        }
+        next.push({ ...b, x: nx, y: ny, w: nw, h: nh, opacity });
+      }
+      tracksRef.current = next;
+      renderOnce();
+
+      if (active && next.length > 0) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        lastTickRef.current = 0;
+      }
+    },
+    [renderOnce]
+  );
+
+  const ensureLoop = useCallback(() => {
+    if (!rafRef.current) {
+      rafRef.current = requestAnimationFrame(tick);
+    }
+  }, [tick]);
+
+  const pushDetections = useCallback(
+    (nextList, fw, fh) => {
+      if (fw) cfgRef.current.frameWidth = fw;
+      if (fh) cfgRef.current.frameHeight = fh;
+
+      const now = performance.now();
+      const targets = cfgRef.current.enabled && Array.isArray(nextList) ? nextList : [];
+      const prev = tracksRef.current;
+      const used = new Set();
+      const next = [];
+
+      targets.forEach((tb) => {
+        const tcx = tb.x + tb.w / 2;
+        const tcy = tb.y + tb.h / 2;
+        let bestIdx = -1;
+        let bestDist = 0.3;
+        for (let i = 0; i < prev.length; i++) {
+          if (used.has(i) || prev[i].kind !== tb.kind) continue;
+          const p = prev[i];
+          const dist = Math.hypot(tcx - (p.tx + p.tw / 2), tcy - (p.ty + p.th / 2));
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+
+        if (bestIdx >= 0) {
+          used.add(bestIdx);
+          const p = prev[bestIdx];
+          const unchanged =
+            p.alive &&
+            Math.abs(tb.x - p.tx) < 1e-4 &&
+            Math.abs(tb.y - p.ty) < 1e-4 &&
+            Math.abs(tb.w - p.tw) < 1e-4 &&
+            Math.abs(tb.h - p.th) < 1e-4;
+          if (unchanged) {
+            // Luồng 60fps của giảng viên gửi lặp lại kết quả AI cũ -> giữ nguyên mốc thời gian & vận tốc
+            next.push({ ...p, status: tb.status, label: tb.label });
+            return;
+          }
+          const dtU = Math.min(500, Math.max(16, now - p.updatedAt));
+          const rawVx = (tb.x - p.tx) / dtU;
+          const rawVy = (tb.y - p.ty) / dtU;
+          next.push({
+            ...p,
+            kind: tb.kind,
+            status: tb.status,
+            label: tb.label,
+            tx: tb.x,
+            ty: tb.y,
+            tw: tb.w,
+            th: tb.h,
+            vx: p.alive ? p.vx * 0.45 + rawVx * 0.55 : 0,
+            vy: p.alive ? p.vy * 0.45 + rawVy * 0.55 : 0,
+            updatedAt: now,
+            alive: true
+          });
+        } else {
+          next.push({
+            kind: tb.kind,
+            status: tb.status,
+            label: tb.label,
+            x: tb.x,
+            y: tb.y,
+            w: tb.w,
+            h: tb.h,
+            tx: tb.x,
+            ty: tb.y,
+            tw: tb.w,
+            th: tb.h,
+            vx: 0,
+            vy: 0,
+            opacity: 0,
+            updatedAt: now,
+            alive: true
+          });
+        }
+      });
+
+      // Khung không còn được AI trả về -> mờ dần thay vì biến mất đột ngột
+      prev.forEach((p, i) => {
+        if (!used.has(i) && p.opacity > 0) {
+          next.push({ ...p, alive: false, vx: 0, vy: 0 });
+        }
+      });
+
+      tracksRef.current = next;
+      if (next.length === 0) {
+        renderOnce();
+        return;
+      }
+      ensureLoop();
+    },
+    [renderOnce, ensureLoop]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      updateDetections(nextList, fw, fh) {
+        pushDetections(nextList, fw, fh);
+      }
+    }),
+    [pushDetections]
+  );
+
+  // Theo dõi kích thước vùng chứa 1 lần duy nhất
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
     const parent = canvas.parentElement;
     if (!parent) return;
 
@@ -197,6 +433,7 @@ export default function DetectionOverlay({
     };
 
     updateSize();
+    renderOnce();
 
     let ro = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -207,110 +444,6 @@ export default function DetectionOverlay({
       ro.observe(parent);
     }
 
-    const renderOnce = () => {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const { w: cw, h: ch } = sizeRef.current;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, cw, ch);
-
-      if (enabled && currentBoxesRef.current.length > 0) {
-        const { offsetX, offsetY, renderedW, renderedH } = computeImageRect(
-          cw,
-          ch,
-          frameWidth,
-          frameHeight,
-          objectFit
-        );
-
-        currentBoxesRef.current.forEach((b) => {
-          const normX = mirrored ? Math.max(0, 1 - b.x - b.w) : b.x;
-          drawDetectionBox(
-            ctx,
-            {
-              ...b,
-              x: offsetX + normX * renderedW,
-              y: offsetY + b.y * renderedH,
-              w: b.w * renderedW,
-              h: b.h * renderedH
-            },
-            cw,
-            ch,
-            compact
-          );
-        });
-      }
-      ctx.restore();
-    };
-
-    const nextTargets = enabled && Array.isArray(detections) ? detections : [];
-    targetBoxesRef.current = nextTargets;
-
-    if (nextTargets.length === 0) {
-      currentBoxesRef.current = [];
-      renderOnce();
-      return () => {
-        if (ro) ro.disconnect();
-        if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      };
-    }
-
-    // Nếu số lượng hoặc loại đối tượng thay đổi -> cập nhật ngay, còn cùng cấu trúc -> nội suy mượt
-    const prev = currentBoxesRef.current;
-    const sameStructure =
-      prev.length === nextTargets.length &&
-      prev.every((p, idx) => p.kind === nextTargets[idx].kind);
-
-    if (!sameStructure) {
-      currentBoxesRef.current = nextTargets.map((b) => ({ ...b }));
-      renderOnce();
-      return () => {
-        if (ro) ro.disconnect();
-        if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      };
-    }
-
-    // Nội suy mượt tối đa ~12 khung hình rồi tự dừng để tiết kiệm 100% CPU khi đứng yên
-    let steps = 0;
-    const maxSteps = 12;
-
-    const animate = () => {
-      steps += 1;
-      const alpha = 0.35;
-      let maxDelta = 0;
-
-      currentBoxesRef.current = targetBoxesRef.current.map((tb, idx) => {
-        const cb = currentBoxesRef.current[idx] || tb;
-        const nx = cb.x + (tb.x - cb.x) * alpha;
-        const ny = cb.y + (tb.y - cb.y) * alpha;
-        const nw = cb.w + (tb.w - cb.w) * alpha;
-        const nh = cb.h + (tb.h - cb.h) * alpha;
-        maxDelta = Math.max(
-          maxDelta,
-          Math.abs(tb.x - nx),
-          Math.abs(tb.y - ny),
-          Math.abs(tb.w - nw),
-          Math.abs(tb.h - nh)
-        );
-        return { ...tb, x: nx, y: ny, w: nw, h: nh };
-      });
-
-      renderOnce();
-
-      if (steps < maxSteps && maxDelta > 0.002) {
-        rafRef.current = requestAnimationFrame(animate);
-      } else {
-        currentBoxesRef.current = targetBoxesRef.current.map((b) => ({ ...b }));
-        renderOnce();
-        rafRef.current = null;
-      }
-    };
-
-    rafRef.current = requestAnimationFrame(animate);
-
     return () => {
       if (ro) ro.disconnect();
       if (rafRef.current) {
@@ -318,7 +451,12 @@ export default function DetectionOverlay({
         rafRef.current = null;
       }
     };
-  }, [detections, frameWidth, frameHeight, objectFit, compact, mirrored, enabled]);
+  }, [renderOnce, enabled]);
+
+  // Đồng bộ khi props thay đổi (lần đầu mount, bật/tắt khung, đổi modal)
+  useEffect(() => {
+    pushDetections(detections, frameWidth, frameHeight);
+  }, [detections, frameWidth, frameHeight, enabled, pushDetections]);
 
   if (!enabled) return null;
 
@@ -336,4 +474,6 @@ export default function DetectionOverlay({
       }}
     />
   );
-}
+});
+
+export default DetectionOverlay;

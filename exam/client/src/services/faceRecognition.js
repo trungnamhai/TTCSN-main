@@ -15,7 +15,8 @@ export const HEAD_EYE_YAW_THRESHOLD = 0.42;
 let faceapiMod = null;
 let modelsLoaded = false;
 let modelsLoadingPromise = null;
-let faceScratchCanvas = null;
+// Mỗi luồng AI dùng canvas thu nhỏ riêng để không ghi đè ảnh của nhau khi chạy xen kẽ
+const faceScratchCanvases = new Map();
 
 export function isFaceModelsLoaded() {
   return Boolean(modelsLoaded && faceapiMod);
@@ -69,7 +70,7 @@ export async function loadFaceModels() {
  * Thu nhỏ nguồn ảnh/video quá lớn (> maxDim) vào canvas tái sử dụng để tăng tốc
  * tải texture lên GPU WebGL khi trích xuất khuôn mặt.
  */
-function prepareMediaForFaceApi(mediaElement, maxDim = 480) {
+function prepareMediaForFaceApi(mediaElement, maxDim = 480, scratchKey = 'default') {
   let origW = 0;
   let origH = 0;
   if (typeof HTMLVideoElement !== 'undefined' && mediaElement instanceof HTMLVideoElement) {
@@ -91,20 +92,22 @@ function prepareMediaForFaceApi(mediaElement, maxDim = 480) {
   const tw = Math.max(1, Math.round(origW * ratio));
   const th = Math.max(1, Math.round(origH * ratio));
 
-  if (!faceScratchCanvas) {
-    faceScratchCanvas = document.createElement('canvas');
+  let scratch = faceScratchCanvases.get(scratchKey);
+  if (!scratch) {
+    scratch = document.createElement('canvas');
+    faceScratchCanvases.set(scratchKey, scratch);
   }
-  if (faceScratchCanvas.width !== tw || faceScratchCanvas.height !== th) {
-    faceScratchCanvas.width = tw;
-    faceScratchCanvas.height = th;
+  if (scratch.width !== tw || scratch.height !== th) {
+    scratch.width = tw;
+    scratch.height = th;
   }
-  const ctx = faceScratchCanvas.getContext('2d');
+  const ctx = scratch.getContext('2d');
   if (!ctx) {
     return { input: mediaElement, scaleX: 1, scaleY: 1, origW, origH };
   }
   ctx.drawImage(mediaElement, 0, 0, tw, th);
   return {
-    input: faceScratchCanvas,
+    input: scratch,
     scaleX: origW / tw,
     scaleY: origH / th,
     origW,
@@ -448,9 +451,12 @@ export async function trackFaceBoxesFast(videoElement) {
   }
   await loadFaceModels();
   const faceapi = faceapiMod;
+  // Thu nhỏ khung hình Full HD về <= 416px trước khi đẩy lên GPU (giảm ~10 lần dữ liệu texture)
+  // giúp bám khung mặt chỉ ~5-9ms/nhịp, đủ nhanh để chạy 20+ lần/giây mà không giật video
+  const { input, scaleX, scaleY } = prepareMediaForFaceApi(videoElement, 416, 'track');
   const raw = await faceapi.detectAllFaces(
-    videoElement,
-    new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.42 })
+    input,
+    new faceapi.TinyFaceDetectorOptions({ inputSize: 192, scoreThreshold: 0.36 })
   );
   if (!raw || raw.length === 0) {
     return { faceCount: 0, boxes: [] };
@@ -458,10 +464,10 @@ export async function trackFaceBoxesFast(videoElement) {
   return {
     faceCount: raw.length,
     boxes: raw.map((d) => ({
-      x: d.box.x,
-      y: d.box.y,
-      width: d.box.width,
-      height: d.box.height
+      x: d.box.x * scaleX,
+      y: d.box.y * scaleY,
+      width: d.box.width * scaleX,
+      height: d.box.height * scaleY
     }))
   };
 }
@@ -482,7 +488,7 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
 
   const detectorOpts = new faceapi.TinyFaceDetectorOptions({
     inputSize: 224,
-    scoreThreshold: 0.42
+    scoreThreshold: 0.38
   });
 
   const validRefs = Array.isArray(referenceDescriptors)
@@ -491,13 +497,16 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
 
   const needDescriptor = validRefs.length > 0 || Boolean(options.alwaysExtractDescriptor);
 
+  // Thu nhỏ khung hình HD về <= 640px (vẫn đủ nét cho ResNet 128-D) để tăng tốc tải texture GPU
+  const { input, scaleX, scaleY } = prepareMediaForFaceApi(videoElement, 640, 'verify');
+
   // Chạy 1 lượt duy nhất (Full 68 Landmarks cho độ căn chỉnh khuôn mặt tối ưu)
   const detections = needDescriptor
     ? await faceapi
-        .detectAllFaces(videoElement, detectorOpts)
+        .detectAllFaces(input, detectorOpts)
         .withFaceLandmarks(false)
         .withFaceDescriptors()
-    : await faceapi.detectAllFaces(videoElement, detectorOpts);
+    : await faceapi.detectAllFaces(input, detectorOpts);
 
   if (!detections || detections.length === 0) {
     return {
@@ -512,7 +521,7 @@ export async function verifyVideoFrameRealtime(videoElement, referenceDescriptor
 
   const boxes = detections.map((d) => {
     const b = d.detection ? d.detection.box : d.box;
-    return { x: b.x, y: b.y, width: b.width, height: b.height };
+    return { x: b.x * scaleX, y: b.y * scaleY, width: b.width * scaleX, height: b.height * scaleY };
   });
 
   if (detections.length >= 2) {

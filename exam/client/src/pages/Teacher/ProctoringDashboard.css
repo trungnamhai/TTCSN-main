@@ -2679,6 +2679,263 @@
   font-weight: 700;
 }
 
+.eg-status-tag.is-submitted {
+  background: #ede9fe;
+  color: #6d28d9;
+  border: 1px solid #ddd6fe;
+  font-weight: 700;
+}
+
+.eg-status-tag.is-force-submitted {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+  font-weight: 700;
+}
+
+.eg-dashboard-attempt-status.is-force-submitted {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+  font-weight: 700;
+}
+
+/* ==========================================================================
+   THẺ CAMERA THÍ SINH ĐÃ NỘP BÀI / BỊ THU BÀI (ĐƯỜNG NÉT THẲNG GÓC CẠNH,
+   NỀN LÀM MỜ CAMERA, BĂNG CHỮ NHẬT VẮT CHÉO KHUNG HÌNH)
+   ========================================================================== */
+.eg-cam-finished-card {
+  border-radius: 2px !important;
+  border-width: 1.5px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.eg-cam-finished-card.is-submitted {
+  border-color: #16a34a;
+}
+
+.eg-cam-finished-card.is-force-submitted {
+  border-color: #dc2626;
+}
+
+.eg-cam-finished-media {
+  position: relative;
+  border-radius: 0;
+  background: #0b1220;
+  overflow: hidden;
+}
+
+/* Lớp nền giả lập / làm mờ camera thật */
+.eg-cam-blur-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.eg-cam-blur-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(8px) brightness(0.62) saturate(0.72);
+  transform: scale(1.12);
+  display: block;
+}
+
+.eg-cam-blur-fallback {
+  width: 100%;
+  height: 100%;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(148, 163, 184, 0.34) 0%, rgba(30, 41, 59, 0.72) 48%, rgba(15, 23, 42, 0.96) 100%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+  filter: blur(3px);
+  transform: scale(1.06);
+}
+
+.eg-cam-blur-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.48) 0%,
+    rgba(15, 23, 42, 0.32) 50%,
+    rgba(15, 23, 42, 0.62) 100%
+  );
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.eg-cam-finished-card.is-force-submitted .eg-cam-blur-scrim {
+  background: linear-gradient(
+    180deg,
+    rgba(69, 10, 10, 0.56) 0%,
+    rgba(69, 10, 10, 0.36) 50%,
+    rgba(69, 10, 10, 0.68) 100%
+  );
+}
+
+.eg-cam-finished-card.is-force-submitted .eg-cam-corner {
+  border-color: rgba(252, 165, 165, 0.72);
+}
+
+.eg-cam-finished-card.is-submitted .eg-cam-corner {
+  border-color: rgba(134, 239, 172, 0.65);
+}
+
+/* 4 góc ngắm thẳng góc cạnh kiểu camera giám sát */
+.eg-cam-corner {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  z-index: 2;
+  pointer-events: none;
+  border-color: rgba(255, 255, 255, 0.45);
+  border-style: solid;
+  border-width: 0;
+}
+
+.eg-cam-corner.tl {
+  top: 8px;
+  left: 8px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+}
+
+.eg-cam-corner.tr {
+  top: 8px;
+  right: 8px;
+  border-top-width: 2px;
+  border-right-width: 2px;
+}
+
+.eg-cam-corner.bl {
+  bottom: 32px;
+  left: 8px;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+}
+
+.eg-cam-corner.br {
+  bottom: 32px;
+  right: 8px;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+}
+
+/* Tấm băng hình chữ nhật vắt chéo khung hình */
+.eg-cam-diagonal-ribbon {
+  position: absolute;
+  top: 46%;
+  left: 50%;
+  width: 145%;
+  height: 34px;
+  transform: translate(-50%, -50%) rotate(-16deg);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #ffffff;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.eg-cam-diagonal-ribbon.is-submitted {
+  background: linear-gradient(90deg, #15803d 0%, #16a34a 50%, #15803d 100%);
+  border-top: 1.5px solid rgba(187, 247, 208, 0.85);
+  border-bottom: 1.5px solid rgba(187, 247, 208, 0.85);
+}
+
+.eg-cam-diagonal-ribbon.is-force-submitted {
+  background: linear-gradient(90deg, #991b1b 0%, #dc2626 50%, #991b1b 100%);
+  border-top: 1.5px solid rgba(254, 202, 202, 0.85);
+  border-bottom: 1.5px solid rgba(254, 202, 202, 0.85);
+}
+
+/* Nhãn góc trên sắc nét góc vuông */
+.eg-cam-finished-top-badges {
+  z-index: 4;
+}
+
+.eg-cam-sharp-meta-tag {
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+  font-family: var(--eg-mono, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 0;
+  letter-spacing: 0.04em;
+}
+
+.eg-cam-sharp-session {
+  border-radius: 0 !important;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-family: var(--eg-mono, monospace);
+}
+
+/* Dải trạng thái đáy góc vuông */
+.eg-cam-finished-bar {
+  z-index: 4;
+  border-radius: 0;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}
+
+.eg-cam-ai-overlay.is-submitted-bar {
+  background: rgba(21, 128, 61, 0.94);
+  border-top: 1px solid rgba(187, 247, 208, 0.45);
+  color: #ffffff;
+}
+
+.eg-cam-ai-overlay.is-force-bar {
+  background: rgba(185, 28, 28, 0.94);
+  border-top: 1px solid rgba(254, 202, 202, 0.45);
+  color: #ffffff;
+}
+
+/* Footer thẻ góc cạnh sắc nét */
+.eg-cam-finished-footer {
+  border-top: 1px solid #e2e8f0;
+  border-radius: 0;
+}
+
+.eg-cam-sharp-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.eg-cam-sharp-status.is-submitted {
+  background: #f0fdf4;
+  color: #15803d;
+  border: 1.5px solid #16a34a;
+}
+
+.eg-cam-sharp-status.is-force-submitted {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1.5px solid #dc2626;
+}
+
 .eg-vlog-tab-pill {
   display: inline-flex;
   align-items: center;

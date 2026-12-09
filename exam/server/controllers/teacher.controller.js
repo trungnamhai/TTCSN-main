@@ -12,18 +12,32 @@ exports.getDashboardOverview = async (req, res) => {
        ORDER BY pl.timestamp DESC LIMIT 50`
     );
     const [attempts] = await pool.query(
-      `SELECT ea.*, u.username AS student_code, u.full_name, es.session_code
+      `SELECT ea.*, u.username AS student_code, u.full_name, es.session_code, es.is_active AS session_is_active,
+              EXISTS(
+                SELECT 1 FROM proctoring_logs pl
+                WHERE pl.attempt_id = ea.id AND pl.violation_type = 'FORCE_TERMINATED'
+              ) AS has_force_log
        FROM exam_attempts ea
        JOIN users u ON ea.user_id = u.id
        JOIN exam_sessions es ON ea.session_id = es.id
        ORDER BY ea.start_time DESC`
     );
+    const normalizedAttempts = attempts.map((a) => ({
+      ...a,
+      status: a.status === 'FORCE_SUBMITTED' || a.has_force_log ? 'FORCE_SUBMITTED' : a.status
+    }));
     const [students] = await pool.query(
       `SELECT u.id, u.username AS student_code, u.full_name, u.email, u.is_active, u.profile_image_url,
+              latest_attempt.id AS latest_attempt_id,
               latest_attempt.status AS exam_status,
               latest_attempt.start_time,
               latest_attempt.total_score,
-              latest_session.session_code
+              latest_session.session_code,
+              latest_session.is_active AS session_is_active,
+              EXISTS(
+                SELECT 1 FROM proctoring_logs pl
+                WHERE pl.attempt_id = latest_attempt.id AND pl.violation_type = 'FORCE_TERMINATED'
+              ) AS has_force_log
        FROM users u
        JOIN roles r ON r.id = u.role_id
        LEFT JOIN exam_attempts latest_attempt
@@ -41,9 +55,13 @@ exports.getDashboardOverview = async (req, res) => {
     );
     return res.json({
       logs,
-      attempts,
+      attempts: normalizedAttempts,
       students: students.map((student) => ({
         ...student,
+        exam_status:
+          student.exam_status === 'FORCE_SUBMITTED' || student.has_force_log
+            ? 'FORCE_SUBMITTED'
+            : student.exam_status,
         is_online: studentPresence.isOnline(student.student_code)
       })),
       questions: fallbackStore.questions,
@@ -52,23 +70,32 @@ exports.getDashboardOverview = async (req, res) => {
     });
   } catch (err) {
     console.warn('MySQL không khả dụng, sử dụng dữ liệu từ fallbackStore:', err.message);
+    const fbAttempts = (fallbackStore.attempts || []).map((a) => ({
+      ...a,
+      status: a.terminated_by_teacher || a.status === 'FORCE_SUBMITTED' ? 'FORCE_SUBMITTED' : a.status
+    }));
     const fallbackStudents = fallbackStore.users
       .filter((u) => u.role_name === 'STUDENT')
-      .map((u) => ({
-        id: u.id,
-        student_code: u.username,
-        full_name: u.full_name,
-        email: u.email,
-        exam_status: 'Chưa thi',
-        start_time: null,
-        total_score: null,
-        session_code: fallbackStore.session?.session_code || 'EXAM88',
-        is_online: studentPresence.isOnline(u.username)
-      }));
+      .map((u) => {
+        const latestAtt = fbAttempts.find(
+          (a) => a.user_id === u.id || a.student_code === u.username
+        );
+        return {
+          id: u.id,
+          student_code: u.username,
+          full_name: u.full_name,
+          email: u.email,
+          exam_status: latestAtt?.status || null,
+          start_time: latestAtt?.start_time || null,
+          total_score: latestAtt?.total_score ?? null,
+          session_code: latestAtt?.session_code || fallbackStore.session?.session_code || null,
+          is_online: studentPresence.isOnline(u.username)
+        };
+      });
 
     return res.json({
       logs: fallbackStore.proctoringLogs || [],
-      attempts: [],
+      attempts: fbAttempts,
       students: fallbackStudents,
       questions: fallbackStore.questions,
       session: fallbackStore.session,
@@ -100,7 +127,7 @@ exports.getAssignedSessions = async (req, res) => {
            es.is_active,
            COUNT(DISTINCT ea.id) AS total_attempts,
            SUM(CASE WHEN ea.status = 'IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress_count,
-           SUM(CASE WHEN ea.status = 'SUBMITTED' THEN 1 ELSE 0 END) AS submitted_count
+           SUM(CASE WHEN ea.status IN ('SUBMITTED', 'FORCE_SUBMITTED') THEN 1 ELSE 0 END) AS submitted_count
          FROM exam_sessions es
          JOIN exams e ON es.exam_id = e.id
          JOIN subjects s ON e.subject_id = s.id
@@ -1915,10 +1942,20 @@ exports.forceSubmitExam = async (req, res) => {
 
           await pool.query(
             `UPDATE exam_attempts
-             SET submit_time = CURRENT_TIMESTAMP, total_score = ?, status = 'SUBMITTED'
+             SET submit_time = CURRENT_TIMESTAMP, total_score = ?, status = 'FORCE_SUBMITTED'
              WHERE id = ?`,
             [score, attemptId]
           );
+
+          try {
+            await pool.query(
+              `INSERT INTO proctoring_logs (attempt_id, violation_type, euclidean_distance, evidence_image_path)
+               VALUES (?, 'FORCE_TERMINATED', NULL, ?)`,
+              [attemptId, String(reason || 'Bị cưỡng chế thu bài').slice(0, 250)]
+            );
+          } catch {
+            // ignore log insert error
+          }
         }
       }
     } catch (dbErr) {
@@ -1942,8 +1979,8 @@ exports.forceSubmitExam = async (req, res) => {
         });
         score = Math.min(10, Number(((correctCount / Math.max(1, totalQuestions)) * 10).toFixed(2)));
       }
-      att.status = 'SUBMITTED';
-      att.status_label = 'Đã bị cưỡng chế thu bài';
+      att.status = 'FORCE_SUBMITTED';
+      att.status_label = 'Bị thu bài';
       att.submit_time = new Date().toISOString();
       att.total_score = score;
       att.terminated_by_teacher = true;
@@ -1978,6 +2015,15 @@ exports.forceSubmitExam = async (req, res) => {
           timestamp: new Date().toISOString()
         });
         io.to('TEACHERS').emit('proctoring:violation_alert', logItem);
+        io.to('TEACHERS').emit('teacher:attempt_updated', {
+          studentCode,
+          fullName,
+          sessionCode: sessionCode || 'EXAM88',
+          status: 'FORCE_SUBMITTED',
+          totalScore: score,
+          reason,
+          timestamp: new Date().toISOString()
+        });
         io.to('TEACHERS').emit('proctoring:camera_stopped', {
           studentCode,
           timestamp: new Date().toISOString()

@@ -96,11 +96,45 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     ? (liveFeeds[selectedLiveCamRaw.studentCode] || selectedLiveCamRaw)
     : null;
   const liveImgRefs = useRef({});
+  const liveOverlayRefs = useRef({});
   const modalLiveImgRef = useRef(null);
+  const modalOverlayRef = useRef(null);
   const liveFrameUrlsRef = useRef({});
+  const frozenCamUrlsRef = useRef({});
   const liveMetaSyncRef = useRef({});
+  const liveFrameSeqRef = useRef({});
+  const liveBackbufferRef = useRef({});
   const selectedLiveCodeRef = useRef(null);
   selectedLiveCodeRef.current = selectedLiveCamRaw?.studentCode || null;
+
+  // Vẽ khung hình trực tiếp lên <canvas> một cách nguyên tử (chỉ resize khi đổi kích thước)
+  // để trình duyệt KHÔNG bao giờ xóa trắng/chớp đen giữa các frame HD qua mạng
+  const paintToLiveCanvas = (canvas, drawable) => {
+    if (!canvas || !drawable) return;
+    const dw = drawable.width || drawable.naturalWidth || 0;
+    const dh = drawable.height || drawable.naturalHeight || 0;
+    if (!dw || !dh) return;
+    if (canvas.width !== dw || canvas.height !== dh) {
+      canvas.width = dw;
+      canvas.height = dh;
+    }
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (ctx) {
+      ctx.drawImage(drawable, 0, 0, dw, dh);
+    }
+  };
+
+  // Chụp lại khung hình cuối cùng từ canvas để làm nền camera mờ cho thẻ "Đã nộp bài / Bị thu bài"
+  const snapshotLiveCanvas = (code) => {
+    const src = liveBackbufferRef.current[code] || liveImgRefs.current[code];
+    if (src && src.width > 0 && src.height > 0) {
+      try {
+        frozenCamUrlsRef.current[code] = src.toDataURL('image/jpeg', 0.72);
+      } catch {
+        // Bỏ qua nếu canvas không thể xuất ảnh
+      }
+    }
+  };
   const [expandedViolationStudent, setExpandedViolationStudent] = useState(null);
   const [viewingViolationEvidence, setViewingViolationEvidence] = useState(null);
 
@@ -315,10 +349,70 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   };
 
   // Kiểm tra có ca thi nào đang mở / đang diễn ra hay không
-  const hasActiveSession = useMemo(
-    () => (sessions || []).some((s) => s.status === 'OPEN'),
+  const openSessionCodes = useMemo(
+    () => new Set((sessions || []).filter((s) => s.status === 'OPEN').map((s) => s.session_code).filter(Boolean)),
     [sessions]
   );
+  const hasActiveSession = openSessionCodes.size > 0;
+
+  // Map lượt thi mới nhất theo mã thí sinh (đảm bảo Danh sách thí sinh luôn đồng bộ ngay với dashboard.attempts)
+  const latestAttemptByStudent = useMemo(() => {
+    const map = {};
+    (dashboard.attempts || []).forEach((att) => {
+      const code = att.student_code;
+      if (!code || map[code]) return;
+      map[code] = att;
+    });
+    return map;
+  }, [dashboard.attempts]);
+
+  // Các thí sinh đã nộp bài / bị thu bài trong các ca thi vẫn đang mở -> giữ thẻ trạng thái trong khu vực Camera giám sát
+  const finishedOpenSessionCards = useMemo(() => {
+    if (!hasActiveSession) return [];
+    const byCode = new Map();
+
+    const consider = (item) => {
+      const code = item.studentCode;
+      if (!code || liveFeeds[code] || byCode.has(code)) return;
+      const isFinished = item.status === 'SUBMITTED' || item.status === 'FORCE_SUBMITTED';
+      if (!isFinished) return;
+      const belongsToOpenSession =
+        (item.sessionCode && openSessionCodes.has(item.sessionCode)) ||
+        item.sessionIsActive === 1 ||
+        item.sessionIsActive === true;
+      if (!belongsToOpenSession) return;
+      byCode.set(code, item);
+    };
+
+    (dashboard.attempts || []).forEach((att) => {
+      const matchedStudent = (dashboard.students || []).find((s) => s.student_code === att.student_code);
+      consider({
+        studentCode: att.student_code,
+        fullName: att.full_name || matchedStudent?.full_name || att.student_code,
+        sessionCode: att.session_code,
+        sessionIsActive: att.session_is_active,
+        status: att.status,
+        totalScore: att.total_score,
+        submitTime: att.submit_time,
+        profileImageUrl: matchedStudent?.profile_image_url || null
+      });
+    });
+
+    (dashboard.students || []).forEach((st) => {
+      consider({
+        studentCode: st.student_code,
+        fullName: st.full_name || st.student_code,
+        sessionCode: st.session_code,
+        sessionIsActive: st.session_is_active,
+        status: st.exam_status,
+        totalScore: st.total_score,
+        submitTime: null,
+        profileImageUrl: st.profile_image_url || null
+      });
+    });
+
+    return Array.from(byCode.values());
+  }, [hasActiveSession, openSessionCodes, dashboard.attempts, dashboard.students, liveFeeds]);
 
   // Cưỡng chế thu bài khi thí sinh vi phạm nặng
   const handleExecuteForceSubmit = async () => {
@@ -329,8 +423,8 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     const reasonMap = {
       FACE_MISMATCH: 'Gian lận thi cử: Phát hiện khuôn mặt không phù hợp với ảnh check-in ban đầu (Nghi vấn thi hộ)',
       MULTIPLE_FACES: 'Phát hiện nhiều người cùng xuất hiện trong phòng thi để hỗ trợ làm bài',
-      PHONE_DETECTED: 'Sử dụng điện thoại di động trong phòng thi (Phát hiện bởi YOLOv8 AI)',
-      MATERIAL_DETECTED: 'Sử dụng tài liệu / sách nghi vấn trong phòng thi (Phát hiện bởi YOLOv8 AI)',
+      PHONE_DETECTED: 'Sử dụng điện thoại di động trong phòng thi (Phát hiện bởi YOLO26 / AI)',
+      MATERIAL_DETECTED: 'Sử dụng tài liệu / sách nghi vấn trong phòng thi (Phát hiện bởi YOLO26 / AI)',
       TAB_SWITCH_EXCESSIVE: 'Cố tình thoát toàn màn hình và chuyển tab nhiều lần vi phạm quy chế',
       DISOBEY_RULES: 'Không tuân thủ hiệu lệnh phòng thi và quy chế khảo thí của Giám thị',
       OTHER: customForceReason.trim() || 'Vi phạm nghiêm trọng quy chế phòng thi'
@@ -350,22 +444,67 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
       setStatusMsg(res.message || `Đã cưỡng chế thu bài thi của thí sinh ${forceSubmittingStudent.studentCode}!`);
 
-      // Cập nhật trạng thái thí sinh
-      setDashboard((prev) => ({
-        ...prev,
-        students: prev.students.map((s) =>
-          s.student_code === forceSubmittingStudent.studentCode ? { ...s, exam_status: 'SUBMITTED' } : s
-        ),
-        attempts: prev.attempts.map((a) =>
-          a.student_code === forceSubmittingStudent.studentCode ? { ...a, status: 'SUBMITTED', total_score: res.totalScore } : a
-        )
-      }));
+      const targetCode = forceSubmittingStudent.studentCode;
+      const forceSessionCode =
+        forceSubmittingStudent.sessionCode ||
+        Array.from(openSessionCodes)[0] ||
+        'EXAM88';
 
-      // Xóa ngay cửa sổ camera của thí sinh vừa bị thu bài
+      // Giữ lại khung hình camera cuối cùng để làm nền camera mờ cho thẻ "BỊ THU BÀI"
+      snapshotLiveCanvas(targetCode);
+
+      // Cập nhật ngay trạng thái thí sinh sang Bị thu bài (FORCE_SUBMITTED) & đảm bảo xuất hiện ngay thẻ đỏ trong lưới Camera
+      setDashboard((prev) => {
+        const hasAttempt = (prev.attempts || []).some((a) => a.student_code === targetCode);
+        const nextAttempts = hasAttempt
+          ? prev.attempts.map((a) =>
+              a.student_code === targetCode
+                ? {
+                    ...a,
+                    status: 'FORCE_SUBMITTED',
+                    session_code: a.session_code || forceSessionCode,
+                    session_is_active: 1,
+                    total_score: res.totalScore ?? a.total_score,
+                    submit_time: new Date().toISOString()
+                  }
+                : a
+            )
+          : [
+              {
+                id: Date.now(),
+                student_code: targetCode,
+                full_name: forceSubmittingStudent.fullName || targetCode,
+                session_code: forceSessionCode,
+                session_is_active: 1,
+                status: 'FORCE_SUBMITTED',
+                total_score: res.totalScore ?? 0,
+                submit_time: new Date().toISOString()
+              },
+              ...(prev.attempts || [])
+            ];
+
+        return {
+          ...prev,
+          students: prev.students.map((s) =>
+            s.student_code === targetCode
+              ? {
+                  ...s,
+                  exam_status: 'FORCE_SUBMITTED',
+                  session_code: forceSessionCode || s.session_code,
+                  session_is_active: 1,
+                  total_score: res.totalScore ?? s.total_score
+                }
+              : s
+          ),
+          attempts: nextAttempts
+        };
+      });
+
+      // Đóng luồng camera trực tiếp để chuyển mượt sang thẻ "BỊ THU BÀI" nền mờ cam + băng đỏ vắt chéo
       setLiveFeeds((prev) => {
-        if (!prev[forceSubmittingStudent.studentCode]) return prev;
+        if (!prev[targetCode]) return prev;
         const next = { ...prev };
-        delete next[forceSubmittingStudent.studentCode];
+        delete next[targetCode];
         return next;
       });
 
@@ -413,13 +552,10 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
   };
 
   const handleClearLiveCameras = () => {
-    Object.values(liveFrameUrlsRef.current).forEach((url) => {
-      if (typeof url === 'string' && url.startsWith('blob:')) {
-        URL.revokeObjectURL(url);
-      }
-    });
     liveFrameUrlsRef.current = {};
     liveMetaSyncRef.current = {};
+    liveFrameSeqRef.current = {};
+    liveBackbufferRef.current = {};
     setLiveFeeds({});
     setSelectedLiveCam(null);
     setStatusMsg('Đã làm mới khu vực camera giám sát (chỉ hiển thị thí sinh đang trực tuyến).');
@@ -460,29 +596,64 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       if (!data || !data.studentCode) return;
       const code = data.studentCode;
 
-      let frameUrl = null;
-      if (typeof data.liveFrame === 'string') {
-        frameUrl = data.liveFrame;
-      } else if (data.liveFrame instanceof ArrayBuffer || ArrayBuffer.isView(data.liveFrame)) {
-        const blob = new Blob([data.liveFrame], { type: 'image/jpeg' });
-        frameUrl = URL.createObjectURL(blob);
+      const commitDecodedFrame = (drawable, seq, shouldClose) => {
+        if (liveFrameSeqRef.current[code] !== seq) {
+          if (shouldClose && typeof drawable?.close === 'function') drawable.close();
+          return;
+        }
+        let backCanvas = liveBackbufferRef.current[code];
+        if (!backCanvas) {
+          backCanvas = document.createElement('canvas');
+          liveBackbufferRef.current[code] = backCanvas;
+        }
+        paintToLiveCanvas(backCanvas, drawable);
+        paintToLiveCanvas(liveImgRefs.current[code], drawable);
+        if (selectedLiveCodeRef.current === code && modalLiveImgRef.current) {
+          paintToLiveCanvas(modalLiveImgRef.current, drawable);
+        }
+        if (shouldClose && typeof drawable?.close === 'function') {
+          drawable.close();
+        }
+      };
+
+      const hasBinaryFrame = data.liveFrame instanceof ArrayBuffer || ArrayBuffer.isView(data.liveFrame);
+      const hasStringFrame = typeof data.liveFrame === 'string' && data.liveFrame.length > 0;
+
+      if (hasBinaryFrame || hasStringFrame) {
+        const seq = (liveFrameSeqRef.current[code] || 0) + 1;
+        liveFrameSeqRef.current[code] = seq;
+        liveFrameUrlsRef.current[code] = true;
+
+        if (hasBinaryFrame) {
+          const blob = new Blob([data.liveFrame], { type: 'image/jpeg' });
+          if (typeof createImageBitmap === 'function') {
+            createImageBitmap(blob)
+              .then((bitmap) => commitDecodedFrame(bitmap, seq, true))
+              .catch(() => {});
+          } else {
+            const tmpUrl = URL.createObjectURL(blob);
+            const img = new Image();
+            img.onload = () => {
+              commitDecodedFrame(img, seq, false);
+              URL.revokeObjectURL(tmpUrl);
+            };
+            img.onerror = () => URL.revokeObjectURL(tmpUrl);
+            img.src = tmpUrl;
+          }
+        } else {
+          const img = new Image();
+          img.onload = () => commitDecodedFrame(img, seq, false);
+          img.src = data.liveFrame;
+        }
       }
 
-      if (frameUrl) {
-        const prevUrl = liveFrameUrlsRef.current[code];
-        liveFrameUrlsRef.current[code] = frameUrl;
-
-        // Cập nhật trực tiếp vào thẻ <img> DOM để đạt 15-20 FPS siêu mượt mà KHÔNG re-render toàn bộ Dashboard
-        const gridImg = liveImgRefs.current[code];
-        if (gridImg) {
-          gridImg.src = frameUrl;
-        }
-        if (selectedLiveCodeRef.current === code && modalLiveImgRef.current) {
-          modalLiveImgRef.current.src = frameUrl;
-        }
-
-        if (typeof prevUrl === 'string' && prevUrl.startsWith('blob:') && prevUrl !== frameUrl) {
-          setTimeout(() => URL.revokeObjectURL(prevUrl), 400);
+      // Đồng bộ tọa độ khung khoanh trực tiếp qua ref canvas ở từng khung hình (0 re-render React)
+      if (Array.isArray(data.detections)) {
+        const fw = data.frameWidth || 640;
+        const fh = data.frameHeight || 480;
+        liveOverlayRefs.current[code]?.updateDetections(data.detections, fw, fh);
+        if (selectedLiveCodeRef.current === code) {
+          modalOverlayRef.current?.updateDetections(data.detections, fw, fh);
         }
       }
 
@@ -491,8 +662,8 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       const statusKey = `${data.faceStatus || ''}|${data.violationType || ''}|${data.faceCount || 0}|${data.message || ''}|${detCount}`;
       const prevMeta = liveMetaSyncRef.current[code];
 
-      // Chỉ cập nhật React state khi có thí sinh mới, trạng thái AI thay đổi, hoặc định kỳ ~220ms (khớp nhịp bám tọa độ khung AI)
-      if (!prevMeta || prevMeta.statusKey !== statusKey || now - prevMeta.lastSyncAt >= 220) {
+      // Chỉ cập nhật React state khi có thí sinh mới, trạng thái AI thay đổi, hoặc định kỳ ~800ms (cập nhật badge FPS)
+      if (!prevMeta || prevMeta.statusKey !== statusKey || now - prevMeta.lastSyncAt >= 800) {
         liveMetaSyncRef.current[code] = { lastSyncAt: now, statusKey };
         setLiveFeeds((prev) => {
           const prevFeed = prev[code];
@@ -506,7 +677,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               ...data,
               isAway: Boolean(data.isAway),
               tabSwitchCount: mergedTabCount,
-              liveFrame: liveFrameUrlsRef.current[code] || prevFeed?.liveFrame || null,
+              liveFrame: Boolean(liveFrameUrlsRef.current[code] || prevFeed?.liveFrame),
               lastSeen: now
             }
           };
@@ -563,11 +734,11 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
     const handleCameraStopped = ({ studentCode } = {}) => {
       if (!studentCode) return;
-      const prevUrl = liveFrameUrlsRef.current[studentCode];
-      if (typeof prevUrl === 'string' && prevUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(prevUrl);
-      }
+      // Giữ lại khung hình cuối để làm nền camera mờ cho thẻ "Đã nộp bài / Bị thu bài"
+      snapshotLiveCanvas(studentCode);
       delete liveFrameUrlsRef.current[studentCode];
+      delete liveFrameSeqRef.current[studentCode];
+      delete liveBackbufferRef.current[studentCode];
       delete liveMetaSyncRef.current[studentCode];
       setStudentTabState((prev) => {
         if (!prev[studentCode]) return prev;
@@ -636,11 +807,66 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       }
     };
 
+    const handleAttemptUpdated = (payload = {}) => {
+      const code = payload.studentCode;
+      if (!code) return;
+      const nextStatus = payload.status === 'FORCE_SUBMITTED' ? 'FORCE_SUBMITTED' : (payload.status || 'SUBMITTED');
+      setDashboard((prev) => {
+        const hasAttempt = (prev.attempts || []).some((a) => a.student_code === code && (!payload.sessionCode || a.session_code === payload.sessionCode));
+        const nextAttempts = hasAttempt
+          ? prev.attempts.map((a) =>
+              a.student_code === code && (!payload.sessionCode || a.session_code === payload.sessionCode)
+                ? {
+                    ...a,
+                    status: nextStatus,
+                    total_score: payload.totalScore ?? a.total_score,
+                    submit_time: payload.timestamp || a.submit_time
+                  }
+                : a
+            )
+          : [
+              {
+                id: payload.attemptId || Date.now(),
+                student_code: code,
+                full_name: payload.fullName || code,
+                session_code: payload.sessionCode || 'EXAM88',
+                status: nextStatus,
+                total_score: payload.totalScore ?? null,
+                submit_time: payload.timestamp || new Date().toISOString()
+              },
+              ...(prev.attempts || [])
+            ];
+
+        return {
+          ...prev,
+          students: (prev.students || []).map((s) =>
+            s.student_code === code
+              ? {
+                  ...s,
+                  exam_status: nextStatus,
+                  session_code: payload.sessionCode || s.session_code,
+                  total_score: payload.totalScore ?? s.total_score
+                }
+              : s
+          ),
+          attempts: nextAttempts
+        };
+      });
+
+      if (nextStatus === 'SUBMITTED' || nextStatus === 'FORCE_SUBMITTED') {
+        setStudentTabState((prev) => {
+          if (!prev[code]) return prev;
+          return { ...prev, [code]: { ...prev[code], isAway: false, awaySince: null } };
+        });
+      }
+    };
+
     const handleCheckinCleared = () => setCheckinRequests([]);
     const handleSupportCleared = () => setSupportRequests([]);
     const handleLogsCleared = () => setDashboard((prev) => ({ ...prev, logs: [] }));
 
     socket.on('teacher:student_presence', handleStudentPresence);
+    socket.on('teacher:attempt_updated', handleAttemptUpdated);
     socket.on('teacher:checkin_cleared', handleCheckinCleared);
     socket.on('teacher:support_cleared', handleSupportCleared);
     socket.on('teacher:logs_cleared', handleLogsCleared);
@@ -671,6 +897,12 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         }
       });
       liveFrameUrlsRef.current = {};
+      Object.values(frozenCamUrlsRef.current).forEach((url) => {
+        if (typeof url === 'string' && url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
+      });
+      frozenCamUrlsRef.current = {};
       socket.off('proctoring:violation_alert');
       socket.off('proctoring:live_heartbeat', handleHeartbeat);
       socket.off('proctoring:tab_presence', handleTabPresence);
@@ -678,6 +910,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       socket.off('teacher:new_checkin_request', handleNewCheckin);
       socket.off('teacher:new_support_request', handleNewSupport);
       socket.off('teacher:student_presence', handleStudentPresence);
+      socket.off('teacher:attempt_updated', handleAttemptUpdated);
       socket.off('teacher:checkin_cleared', handleCheckinCleared);
       socket.off('teacher:support_cleared', handleSupportCleared);
       socket.off('teacher:logs_cleared', handleLogsCleared);
@@ -840,21 +1073,24 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
     }
 
     if (studentStatusFilter !== 'ALL') {
+      const getEffectiveStatus = (s) => latestAttemptByStudent[s.student_code]?.status || s.exam_status;
       if (studentStatusFilter === 'ONLINE') {
         list = list.filter((s) => s.is_online);
       } else if (studentStatusFilter === 'OFFLINE') {
         list = list.filter((s) => !s.is_online);
       } else if (studentStatusFilter === 'IN_PROGRESS') {
-        list = list.filter((s) => s.exam_status === 'IN_PROGRESS');
+        list = list.filter((s) => Boolean(liveFeeds[s.student_code]) || getEffectiveStatus(s) === 'IN_PROGRESS');
       } else if (studentStatusFilter === 'SUBMITTED') {
-        list = list.filter((s) => s.exam_status === 'SUBMITTED');
+        list = list.filter((s) => getEffectiveStatus(s) === 'SUBMITTED');
+      } else if (studentStatusFilter === 'FORCE_SUBMITTED') {
+        list = list.filter((s) => getEffectiveStatus(s) === 'FORCE_SUBMITTED');
       } else if (studentStatusFilter === 'NOT_TAKEN') {
-        list = list.filter((s) => !s.exam_status || s.exam_status === 'Chưa thi');
+        list = list.filter((s) => !liveFeeds[s.student_code] && (!getEffectiveStatus(s) || getEffectiveStatus(s) === 'Chưa thi'));
       }
     }
 
     return list;
-  }, [dashboard.students, studentSearchQuery, studentStatusFilter]);
+  }, [dashboard.students, latestAttemptByStudent, liveFeeds, studentSearchQuery, studentStatusFilter]);
 
   // Filtered Sessions
   const filteredSessions = useMemo(() => {
@@ -951,16 +1187,31 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
 
   // Summary counts
   const inProgressCount = dashboard.attempts.filter((a) => a.status === 'IN_PROGRESS').length;
-  const submittedCount = dashboard.attempts.filter((a) => a.status === 'SUBMITTED').length;
+  const submittedOnlyCount = dashboard.attempts.filter((a) => a.status === 'SUBMITTED').length;
+  const forceSubmittedCount = dashboard.attempts.filter((a) => a.status === 'FORCE_SUBMITTED').length;
+  const submittedCount = submittedOnlyCount + forceSubmittedCount;
   const onlineCount = dashboard.students.filter((s) => s.is_online).length;
+
+  const getExamStatusBadgeMeta = (status, isLive = false) => {
+    if (status === 'FORCE_SUBMITTED') {
+      return { key: 'FORCE_SUBMITTED', label: 'Bị thu bài', cls: 'is-force-submitted' };
+    }
+    if (status === 'SUBMITTED') {
+      return { key: 'SUBMITTED', label: 'Đã nộp bài', cls: 'is-submitted' };
+    }
+    if (isLive || status === 'IN_PROGRESS') {
+      return { key: 'EXAMINING', label: 'Đang thi', cls: 'is-open' };
+    }
+    return { key: 'NOT_ENTERED', label: 'Chưa vào thi', cls: 'is-completed' };
+  };
 
   const getViolationLabel = (type) => {
     const map = {
       FACE_MISMATCH: 'Khuôn mặt khác (Nghi thi hộ)',
       LOOKING_AWAY: 'Quay mặt khỏi màn hình',
       MULTIPLE_FACES: 'Nhiều người trong khung hình',
-      PHONE_DETECTED: 'Dùng điện thoại (YOLOv8)',
-      MATERIAL_DETECTED: 'Tài liệu nghi vấn (YOLOv8)',
+      PHONE_DETECTED: 'Dùng điện thoại (AI)',
+      MATERIAL_DETECTED: 'Tài liệu nghi vấn (AI)',
       NO_FACE: 'Không có mặt thí sinh',
       TAB_SWITCH: 'Chuyển tab',
       WINDOW_BLUR: 'Mất tiêu điểm cửa sổ',
@@ -979,13 +1230,28 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       const code = st.student_code;
       if (!code) return;
       const isLive = Boolean(liveFeeds[code]);
-      const isExamining = isLive || st.exam_status === 'IN_PROGRESS';
+      const isForceSubmitted = !isLive && st.exam_status === 'FORCE_SUBMITTED';
       const isSubmitted = !isLive && st.exam_status === 'SUBMITTED';
+      const isExamining = isLive || st.exam_status === 'IN_PROGRESS';
+      const stateKey = isForceSubmitted
+        ? 'FORCE_SUBMITTED'
+        : isExamining
+          ? 'EXAMINING'
+          : isSubmitted
+            ? 'SUBMITTED'
+            : 'NOT_ENTERED';
+      const stateLabel = isForceSubmitted
+        ? 'Bị thu bài'
+        : isExamining
+          ? 'Đang thi'
+          : isSubmitted
+            ? 'Đã nộp bài'
+            : 'Chưa vào thi';
       map.set(code, {
         student_code: code,
         full_name: st.full_name || code,
-        exam_state: isExamining ? 'EXAMINING' : isSubmitted ? 'SUBMITTED' : 'NOT_ENTERED',
-        exam_state_label: isExamining ? 'Đang thi' : isSubmitted ? 'Đã nộp bài' : 'Chưa vào thi',
+        exam_state: stateKey,
+        exam_state_label: stateLabel,
         violations: []
       });
     });
@@ -1014,10 +1280,14 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
         map.set(code, {
           student_code: code,
           full_name: log.full_name || code,
-          exam_state: 'NOT_ENTERED',
-          exam_state_label: 'Chưa vào thi',
+          exam_state: log.violation_type === 'FORCE_TERMINATED' ? 'FORCE_SUBMITTED' : 'NOT_ENTERED',
+          exam_state_label: log.violation_type === 'FORCE_TERMINATED' ? 'Bị thu bài' : 'Chưa vào thi',
           violations: []
         });
+      } else if (log.violation_type === 'FORCE_TERMINATED' && !liveFeeds[code]) {
+        const cur = map.get(code);
+        cur.exam_state = 'FORCE_SUBMITTED';
+        cur.exam_state_label = 'Bị thu bài';
       }
       map.get(code).violations.push(log);
     });
@@ -1026,7 +1296,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
       if (b.violations.length !== a.violations.length) {
         return b.violations.length - a.violations.length;
       }
-      const stateRank = { EXAMINING: 0, SUBMITTED: 1, NOT_ENTERED: 2 };
+      const stateRank = { EXAMINING: 0, FORCE_SUBMITTED: 1, SUBMITTED: 2, NOT_ENTERED: 3 };
       if (stateRank[a.exam_state] !== stateRank[b.exam_state]) {
         return stateRank[a.exam_state] - stateRank[b.exam_state];
       }
@@ -1407,9 +1677,19 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   <span className="eg-mini-badge is-easy" style={{ marginLeft: '6px' }}>
                     {Object.keys(liveFeeds).length > 0 ? `${Object.keys(liveFeeds).length} Camera trực tuyến` : '0 Camera trực tuyến'}
                   </span>
+                  {finishedOpenSessionCards.filter((c) => c.status === 'SUBMITTED').length > 0 && (
+                    <span className="eg-status-tag is-submitted" style={{ marginLeft: '4px' }}>
+                      {finishedOpenSessionCards.filter((c) => c.status === 'SUBMITTED').length} Đã nộp bài
+                    </span>
+                  )}
+                  {finishedOpenSessionCards.filter((c) => c.status === 'FORCE_SUBMITTED').length > 0 && (
+                    <span className="eg-status-tag is-force-submitted" style={{ marginLeft: '4px' }}>
+                      {finishedOpenSessionCards.filter((c) => c.status === 'FORCE_SUBMITTED').length} Bị thu bài
+                    </span>
+                  )}
                 </div>
                 <p className="eg-dashboard-roster-description" style={{ margin: '3px 0 0 0' }}>
-                  Chỉ hiển thị khung hình camera của thí sinh đang trực tuyến trong phòng thi. Khi thí sinh offline hoặc đã nộp bài, cửa sổ camera sẽ tự động đóng ngay lập tức.
+                  Theo dõi trực tiếp camera thí sinh đang thi, đồng thời giữ trạng thái đã nộp bài / bị thu bài của thí sinh trong suốt thời gian ca thi còn mở.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -1440,7 +1720,7 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               </div>
             </div>
 
-            {Object.values(liveFeeds).length === 0 ? (
+            {Object.values(liveFeeds).length === 0 && finishedOpenSessionCards.length === 0 ? (
               <p className="eg-dashboard-empty" style={{ padding: '12px 0 4px' }}>
                 Hiện chưa có thí sinh nào đang mở camera trực tuyến trong phòng thi.
               </p>
@@ -1467,17 +1747,26 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                     <div className="eg-cam-card-media">
                       {feed.liveFrame ? (
                         <>
-                          <img
+                          <canvas
                             ref={(el) => {
-                              if (el) liveImgRefs.current[feed.studentCode] = el;
-                              else delete liveImgRefs.current[feed.studentCode];
+                              if (el) {
+                                liveImgRefs.current[feed.studentCode] = el;
+                                const back = liveBackbufferRef.current[feed.studentCode];
+                                if (back && back.width > 0) {
+                                  paintToLiveCanvas(el, back);
+                                }
+                              } else {
+                                delete liveImgRefs.current[feed.studentCode];
+                              }
                             }}
-                            src={liveFrameUrlsRef.current[feed.studentCode] || feed.liveFrame}
-                            alt={`Cam ${feed.studentCode}`}
+                            aria-label={`Cam ${feed.studentCode}`}
                             className="eg-cam-card-img"
-                            decoding="async"
                           />
                           <DetectionOverlay
+                            ref={(el) => {
+                              if (el) liveOverlayRefs.current[feed.studentCode] = el;
+                              else delete liveOverlayRefs.current[feed.studentCode];
+                            }}
                             detections={feed.detections}
                             frameWidth={feed.frameWidth || 640}
                             frameHeight={feed.frameHeight || 480}
@@ -1506,11 +1795,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                       )}
 
                       <div className="eg-cam-top-badges">
-                        <span className="eg-live-badge-red" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#fff', animation: 'pulse 1.2s infinite' }} />
-                          {isAway ? 'KHÔNG CÓ MẶT' : `LIVE STREAM · ${feed.fps || 15} FPS`}
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        {isAway && (
+                          <span className="eg-live-badge-red" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#fff', animation: 'pulse 1.2s infinite' }} />
+                            KHÔNG CÓ MẶT
+                          </span>
+                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
                           {tabSwitchCount > 0 && (
                             <span className="eg-tab-count-badge" title="Số lần chuyển tab / thu nhỏ cửa sổ">
                               Thoát tab: {tabSwitchCount}
@@ -1577,6 +1868,103 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                           ⤢ Phóng to
                         </button>
                       </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {finishedOpenSessionCards.map((card) => {
+                const isForce = card.status === 'FORCE_SUBMITTED';
+                const blurBackdropSrc =
+                  frozenCamUrlsRef.current[card.studentCode] ||
+                  card.profileImageUrl ||
+                  null;
+
+                return (
+                  <div
+                    key={`finished-${card.studentCode}`}
+                    className={`eg-live-cam-card eg-cam-finished-card ${isForce ? 'is-force-submitted' : 'is-submitted'}`}
+                    style={{ cursor: 'default' }}
+                  >
+                    <div className="eg-cam-card-media eg-cam-finished-media">
+                      {/* Lớp nền làm mờ camera (ưu tiên khung cam cuối cùng -> ảnh hồ sơ -> hiệu ứng cam mờ) */}
+                      <div className="eg-cam-blur-stage" aria-hidden="true">
+                        {blurBackdropSrc ? (
+                          <img
+                            src={blurBackdropSrc}
+                            alt=""
+                            className="eg-cam-blur-img"
+                          />
+                        ) : (
+                          <div className="eg-cam-blur-fallback" />
+                        )}
+                        <div className="eg-cam-blur-scrim" />
+                        {/* 4 góc khung ngắm thẳng góc cạnh kiểu camera giám sát */}
+                        <span className="eg-cam-corner tl" />
+                        <span className="eg-cam-corner tr" />
+                        <span className="eg-cam-corner bl" />
+                        <span className="eg-cam-corner br" />
+                      </div>
+
+                      {/* Tấm băng hình chữ nhật vắt chéo khung hình */}
+                      <div
+                        className={`eg-cam-diagonal-ribbon ${isForce ? 'is-force-submitted' : 'is-submitted'}`}
+                        role="status"
+                        aria-atomic="true"
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.8"
+                          strokeLinecap="square"
+                          strokeLinejoin="miter"
+                          aria-hidden="true"
+                        >
+                          {isForce ? (
+                            <>
+                              <line x1="18" y1="6" x2="6" y2="18" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                            </>
+                          ) : (
+                            <polyline points="20 6 9 17 4 12" />
+                          )}
+                        </svg>
+                        <span>{isForce ? 'BỊ THU BÀI' : 'ĐÃ NỘP BÀI'}</span>
+                      </div>
+
+                      {/* Góc trên: thông số góc vuông sắc nét */}
+                      <div className="eg-cam-top-badges eg-cam-finished-top-badges">
+                        <span className="eg-cam-sharp-meta-tag">
+                          {card.totalScore !== null && card.totalScore !== undefined
+                            ? `ĐIỂM: ${card.totalScore} / 10`
+                            : 'CAM · ĐÃ DỪNG'}
+                        </span>
+                        {card.sessionCode && (
+                          <span className="eg-session-tag-badge eg-cam-sharp-session">{card.sessionCode}</span>
+                        )}
+                      </div>
+
+                      {/* Dải đáy sắc nét */}
+                      <div className={`eg-cam-ai-overlay eg-cam-finished-bar ${isForce ? 'is-force-bar' : 'is-submitted-bar'}`}>
+                        <span>
+                          {isForce
+                            ? 'Giảng viên đã cưỡng chế thu bài thi'
+                            : 'Thí sinh đã hoàn thành & nộp bài thi'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="eg-cam-card-footer eg-cam-finished-footer">
+                      <div className="eg-cam-user-info">
+                        <strong>{card.fullName || 'Thí sinh'}</strong>
+                        <span className="eg-cam-user-code">{card.studentCode}</span>
+                      </div>
+                      <span className={`eg-cam-sharp-status ${isForce ? 'is-force-submitted' : 'is-submitted'}`}>
+                        {isForce ? 'BỊ THU BÀI' : 'ĐÃ NỘP BÀI'}
+                      </span>
                     </div>
                   </div>
                 );
@@ -1653,8 +2041,9 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                   <option value="ONLINE">Đang Online ({onlineCount})</option>
                   <option value="OFFLINE">Đang Offline ({dashboard.students.length - onlineCount})</option>
                   <option value="IN_PROGRESS">Đang thi ({inProgressCount})</option>
-                  <option value="SUBMITTED">Đã nộp bài ({submittedCount})</option>
-                  <option value="NOT_TAKEN">Chưa thi</option>
+                  <option value="SUBMITTED">Đã nộp bài ({submittedOnlyCount})</option>
+                  <option value="FORCE_SUBMITTED">Bị thu bài ({forceSubmittedCount})</option>
+                  <option value="NOT_TAKEN">Chưa vào thi</option>
                 </select>
                 {(studentSearchQuery || studentStatusFilter !== 'ALL') && (
                   <button
@@ -1708,9 +2097,28 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                                 <span className="eg-dashboard-presence-dot" />
                                 {student.is_online ? 'Online' : 'Offline'}
                               </span>
-                              {studentTabState[student.student_code]?.isAway && (
-                                <span className="eg-roster-away-badge">Không có mặt tại phòng thi</span>
-                              )}
+                              {(() => {
+                                const isLive = Boolean(liveFeeds[student.student_code]);
+                                const isAway = Boolean(studentTabState[student.student_code]?.isAway);
+                                const latestAtt = latestAttemptByStudent[student.student_code];
+                                const effectiveStatus = latestAtt?.status || student.exam_status;
+                                const badge = getExamStatusBadgeMeta(effectiveStatus, isLive);
+                                const shouldShowExamState =
+                                  hasActiveSession ||
+                                  isLive ||
+                                  badge.key === 'SUBMITTED' ||
+                                  badge.key === 'FORCE_SUBMITTED' ||
+                                  badge.key === 'EXAMINING';
+                                return (
+                                  <>
+                                    {isAway ? (
+                                      <span className="eg-roster-away-badge">Không có mặt tại phòng thi</span>
+                                    ) : shouldShowExamState ? (
+                                      <span className={`eg-status-tag ${badge.cls}`}>{badge.label}</span>
+                                    ) : null}
+                                  </>
+                                );
+                              })()}
                               {Number(studentTabState[student.student_code]?.tabSwitchCount || 0) > 0 && (
                                 <span className="eg-roster-tab-badge">
                                   Thoát tab: {studentTabState[student.student_code].tabSwitchCount} lần
@@ -1719,10 +2127,20 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                             </div>
                           </td>
                           <td>
-                            {student.session_code || 'Chưa có lượt thi'}
-                            {student.exam_status && ` · ${student.exam_status}`}
+                            {(() => {
+                              const latestAtt = latestAttemptByStudent[student.student_code];
+                              const effectiveStatus = latestAtt?.status || student.exam_status;
+                              const effectiveSession = latestAtt?.session_code || student.session_code;
+                              const badge = getExamStatusBadgeMeta(effectiveStatus, Boolean(liveFeeds[student.student_code]));
+                              return (
+                                <>
+                                  {effectiveSession || 'Chưa có lượt thi'}
+                                  {effectiveStatus && ` · ${badge.label}`}
+                                </>
+                              );
+                            })()}
                           </td>
-                          <td>{student.total_score ?? '—'}</td>
+                          <td>{latestAttemptByStudent[student.student_code]?.total_score ?? student.total_score ?? '—'}</td>
                           <td style={{ textAlign: 'center' }}>
                             <div className="eg-student-actions">
                               <button
@@ -1816,11 +2234,13 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                                   ) : (
                                     <span
                                       className={`eg-status-tag ${
-                                        item.exam_state === 'EXAMINING'
-                                          ? 'is-open'
-                                          : item.exam_state === 'SUBMITTED'
-                                            ? 'is-upcoming'
-                                            : 'is-completed'
+                                        item.exam_state === 'FORCE_SUBMITTED'
+                                          ? 'is-force-submitted'
+                                          : item.exam_state === 'EXAMINING'
+                                            ? 'is-open'
+                                            : item.exam_state === 'SUBMITTED'
+                                              ? 'is-submitted'
+                                              : 'is-completed'
                                       }`}
                                     >
                                       {item.exam_state_label}
@@ -1898,9 +2318,17 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
                         <strong>{att.student_code || 'SV2026001'}</strong> — {att.full_name || 'Thí sinh'}
                       </div>
                       <span className={`eg-dashboard-attempt-status ${
-                        att.status === 'SUBMITTED' ? 'is-submitted' : ''
+                        att.status === 'FORCE_SUBMITTED'
+                          ? 'is-force-submitted'
+                          : att.status === 'SUBMITTED'
+                            ? 'is-submitted'
+                            : ''
                       }`}>
-                        {att.status === 'SUBMITTED' ? 'Đã nộp bài' : 'Đang làm bài'}
+                        {att.status === 'FORCE_SUBMITTED'
+                          ? 'Bị thu bài'
+                          : att.status === 'SUBMITTED'
+                            ? 'Đã nộp bài'
+                            : 'Đang làm bài'}
                         {att.total_score !== null && att.total_score !== undefined ? ` · ${att.total_score}đ` : ''}
                       </span>
                     </div>
@@ -3476,14 +3904,23 @@ export default function ProctoringDashboard({ token, teacher, onLogout }) {
               <div style={{ position: 'relative', background: '#0b2545', borderRadius: '6px', overflow: 'hidden', minHeight: '320px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 {selectedLiveCam.liveFrame ? (
                   <>
-                    <img
-                      ref={modalLiveImgRef}
-                      src={liveFrameUrlsRef.current[selectedLiveCam.studentCode] || selectedLiveCam.liveFrame}
-                      alt="Live Cam"
-                      decoding="async"
+                    <canvas
+                      ref={(el) => {
+                        modalLiveImgRef.current = el;
+                        if (el) {
+                          const back =
+                            liveBackbufferRef.current[selectedLiveCam.studentCode] ||
+                            liveImgRefs.current[selectedLiveCam.studentCode];
+                          if (back && back.width > 0) {
+                            paintToLiveCanvas(el, back);
+                          }
+                        }
+                      }}
+                      aria-label="Live Cam"
                       style={{ width: '100%', maxHeight: '420px', objectFit: 'contain', display: 'block' }}
                     />
                     <DetectionOverlay
+                      ref={modalOverlayRef}
                       detections={selectedLiveCam.detections}
                       frameWidth={selectedLiveCam.frameWidth || 640}
                       frameHeight={selectedLiveCam.frameHeight || 480}

@@ -1,52 +1,79 @@
 """
-ExamGuard AI Service - Phát hiện điện thoại bằng YOLO26 (exam/yolo26n.pt)
+ExamGuard AI Service - Phát hiện điện thoại bằng YOLO26s (exam/yolo26s.pt)
 Chạy qua FastAPI + Uvicorn trên cổng 8000.
-Frontend ưu tiên gọi dịch vụ này qua Node.js proxy (/api/ai/detect-phone),
+Frontend ưu tiên gọi dịch vụ này qua Node.js proxy (/api/ai/detect-phone-bin),
 và tự động dự phòng sang COCO-SSD trình duyệt nếu dịch vụ này tắt.
 """
 
 import base64
 import io
 import os
+import threading
 import time
 from typing import List, Optional
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 from pydantic import BaseModel
 from ultralytics import YOLO
 
+try:
+    import cv2
+    import numpy as np
+except Exception:
+    cv2 = None
+    np = None
+
+try:
+    import torch
+    USE_HALF = bool(torch.cuda.is_available())
+except Exception:
+    torch = None
+    USE_HALF = False
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MODEL_PATH = os.path.abspath(os.path.join(APP_DIR, "..", "yolo26n.pt"))
+DEFAULT_MODEL_PATH = os.path.abspath(os.path.join(APP_DIR, "..", "yolo26s.pt"))
+FALLBACK_NANO_PATH = os.path.abspath(os.path.join(APP_DIR, "..", "yolo26n.pt"))
 MODEL_PATH = os.environ.get("YOLO_MODEL_PATH", DEFAULT_MODEL_PATH)
 
 # COCO class IDs: 67 = cell phone, 73 = book, 26 = handbag, 28 = suitcase
 CLASS_CELL_PHONE = 67
 COMPETING_CLASSES = {26, 28, 73}  # handbag, suitcase, book (chống nhận nhầm ví/sổ tay)
 
-PHONE_MIN_CONF = 0.42
-PHONE_HIGH_CONF = 0.62
+PHONE_MIN_CONF = 0.34
+PHONE_HIGH_CONF = 0.54
+INFER_IMGSZ = int(os.environ.get("YOLO_IMGSZ", "384"))
 
 model: Optional[YOLO] = None
+# Mô hình PyTorch không an toàn khi gọi song song -> khóa tuần tự, nhưng chạy ngoài event loop
+# để /health và các request khác không bị chặn khi đang suy luận
+model_lock = threading.Lock()
 
 
 def get_model() -> YOLO:
     global model
     if model is None:
-        target_path = MODEL_PATH if os.path.exists(MODEL_PATH) else "yolo26n.pt"
-        model = YOLO(target_path)
+        if os.path.exists(MODEL_PATH):
+            model = YOLO(MODEL_PATH)
+        else:
+            try:
+                model = YOLO("yolo26s.pt")
+            except Exception:
+                model = YOLO(FALLBACK_NANO_PATH if os.path.exists(FALLBACK_NANO_PATH) else "yolo26n.pt")
     return model
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     m = get_model()
-    # Warm-up 1 ảnh nhỏ để lần gọi đầu tiên từ trình duyệt phản hồi tức thì
-    dummy = Image.new("RGB", (320, 240), (0, 0, 0))
-    m.predict(dummy, imgsz=320, conf=0.5, classes=[CLASS_CELL_PHONE], verbose=False)
-    print(f"[ExamGuard YOLO26] Đã nạp mô hình thành công: {MODEL_PATH if os.path.exists(MODEL_PATH) else 'yolo26n.pt'}")
+    # Warm-up đúng kích thước suy luận thật (2 lượt) để lần gọi đầu tiên từ trình duyệt phản hồi tức thì
+    dummy = Image.new("RGB", (480, 270), (0, 0, 0))
+    for _ in range(2):
+        m.predict(dummy, imgsz=INFER_IMGSZ, conf=0.5, classes=[CLASS_CELL_PHONE, 26, 28, 73], verbose=False)
+    print(f"[ExamGuard YOLO26s] Đã nạp mô hình thành công: {MODEL_PATH if os.path.exists(MODEL_PATH) else 'yolo26s.pt'}")
     yield
 
 
@@ -96,31 +123,33 @@ def health_check():
     }
 
 
-@app.post("/detect-phone")
-def detect_phone(req: DetectPhoneRequest):
-    t0 = time.perf_counter()
-    if not req.image:
-        raise HTTPException(status_code=400, detail="Thiếu dữ liệu ảnh base64.")
-
-    try:
-        img = decode_base64_image(req.image)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Ảnh base64 không hợp lệ: {exc}")
-
-    img_w, img_h = img.size
-    target_w = float(req.origWidth or img_w)
-    target_h = float(req.origHeight or img_h)
+def run_phone_detection_on_image(img, orig_width: Optional[int], orig_height: Optional[int], t0: float):
+    # Hỗ trợ cả ảnh PIL và mảng OpenCV BGR (numpy)
+    if hasattr(img, "shape"):
+        img_h, img_w = img.shape[:2]
+    else:
+        img_w, img_h = img.size
+    target_w = float(orig_width or img_w)
+    target_h = float(orig_height or img_h)
     scale_x = target_w / max(1.0, float(img_w))
     scale_y = target_h / max(1.0, float(img_h))
 
     yolo = get_model()
-    results = yolo.predict(
-        img,
-        imgsz=416,
-        conf=0.30,
-        classes=[CLASS_CELL_PHONE, 26, 28, 73],
-        verbose=False,
-    )
+    predict_kwargs = {
+        "imgsz": INFER_IMGSZ,
+        "conf": 0.26,
+        "classes": [CLASS_CELL_PHONE, 26, 28, 73],
+        "verbose": False,
+    }
+    if USE_HALF:
+        predict_kwargs["half"] = True
+
+    with model_lock:
+        if torch is not None:
+            with torch.inference_mode():
+                results = yolo.predict(img, **predict_kwargs)
+        else:
+            results = yolo.predict(img, **predict_kwargs)
 
     competing_boxes = []
     phone_candidates = []
@@ -165,16 +194,16 @@ def detect_phone(req: DetectPhoneRequest):
         area_ratio = (bw * bh) / img_area
         aspect = max(bw, bh) / max(1.0, min(bw, bh))
 
-        # Lọc nhiễu quá nhỏ hoặc quá lớn
-        if area_ratio < 0.008 or area_ratio > 0.45:
+        # Lọc nhiễu quá nhỏ hoặc quá lớn (hỗ trợ cả điện thoại cầm gần mặt hoặc hơi xa)
+        if area_ratio < 0.005 or area_ratio > 0.55:
             continue
-        # Ví gập vuông khi độ tin cậy chưa cao
-        if aspect < 1.18 and conf < 0.65:
+        # Ví gập vuông khi độ tin cậy chưa cao (nới nhẹ để không bỏ sót điện thoại cầm nghiêng trước mặt)
+        if aspect < 1.12 and conf < 0.55:
             continue
 
         # Loại trừ nếu trùng vị trí với handbag / book / suitcase có độ tin cậy cao hơn hoặc tương đương
         overlapped = any(
-            compute_iou(cand["bbox"], comp["bbox"]) > 0.45 and comp["conf"] >= conf - 0.08
+            compute_iou(cand["bbox"], comp["bbox"]) > 0.48 and comp["conf"] >= conf - 0.06
             for comp in competing_boxes
         )
         if overlapped and conf < PHONE_HIGH_CONF:
@@ -216,6 +245,44 @@ def detect_phone(req: DetectPhoneRequest):
             else ""
         ),
     }
+
+
+@app.post("/detect-phone")
+def detect_phone(req: DetectPhoneRequest):
+    t0 = time.perf_counter()
+    if not req.image:
+        raise HTTPException(status_code=400, detail="Thiếu dữ liệu ảnh base64.")
+
+    try:
+        img = decode_base64_image(req.image)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Ảnh base64 không hợp lệ: {exc}")
+
+    return run_phone_detection_on_image(img, req.origWidth, req.origHeight, t0)
+
+
+@app.post("/detect-phone-bin")
+async def detect_phone_binary(
+    request: Request,
+    w: Optional[int] = Query(default=None),
+    h: Optional[int] = Query(default=None),
+):
+    t0 = time.perf_counter()
+    raw_bytes = await request.body()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Thiếu dữ liệu ảnh nhị phân.")
+
+    img = None
+    if cv2 is not None and np is not None:
+        # Giải mã JPEG bằng OpenCV (libjpeg-turbo) nhanh hơn PIL và đưa thẳng mảng BGR vào YOLO
+        img = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        try:
+            img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Ảnh nhị phân không hợp lệ: {exc}")
+
+    return await run_in_threadpool(run_phone_detection_on_image, img, w, h, t0)
 
 
 if __name__ == "__main__":

@@ -58,25 +58,25 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
       let stream = null;
       try {
-        // Dùng độ phân giải chuẩn 640x480 @ 30fps để camera mượt, giảm 75% tải CPU/GPU khi chụp ảnh & chạy AI
+        // Xin độ phân giải & FPS tối đa phần cứng camera hỗ trợ (tới Full HD 1920x1080 @ 60fps)
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            width: { ideal: 640, max: 1280 },
-            height: { ideal: 480, max: 720 },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
             facingMode: 'user',
-            frameRate: { ideal: 30, max: 30 }
+            frameRate: { ideal: 60 }
           },
           audio: true
         });
       } catch (mediaErr) {
-        // Fallback: nếu mic bị từ chối hoặc lỗi đa thiết bị trên điện thoại, chỉ mở camera
+        // Fallback: nếu mic bị từ chối hoặc lỗi đa thiết bị trên điện thoại, chỉ mở camera Full HD
         try {
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: 'user',
-              width: { ideal: 640 },
-              height: { ideal: 480 },
-              frameRate: { ideal: 30 }
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 60 }
             },
             audio: false
           });
@@ -361,7 +361,7 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
   const handleSnapPhoto = async () => {
     if (!videoRef.current || !cameraReady || analyzingPhoto) return;
     setDeviceError('');
-    const photoBase64 = captureFrameFromVideo(videoRef.current, 640, 0.82);
+    const photoBase64 = captureFrameFromVideo(videoRef.current, 1920, 0.94);
     const frozenCanvas = captureDownscaledCanvas(videoRef.current, 480);
     if (!photoBase64 || !frozenCanvas) return;
 
@@ -404,8 +404,8 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
 
       const img = new Image();
       img.onload = async () => {
-        const previewCanvas = captureDownscaledCanvas(img, 640);
-        const photoBase64 = previewCanvas ? previewCanvas.toDataURL('image/jpeg', 0.82) : rawBase64;
+        const previewCanvas = captureDownscaledCanvas(img, 1920);
+        const photoBase64 = previewCanvas ? previewCanvas.toDataURL('image/jpeg', 0.94) : rawBase64;
         const analysisCanvas = captureDownscaledCanvas(img, 480) || previewCanvas || img;
 
         setCapturedPhoto(photoBase64);
@@ -794,7 +794,7 @@ export default function FaceVerification({ authData, onVerifiedSuccess, onBack }
                 <div className="eg-hw-indicator">
                   <span className={`eg-hw-dot ${cameraReady ? 'ok' : 'err'}`} />
                   <span className="eg-hw-label">
-                    Webcam: <strong>{cameraReady ? 'Hoạt động (640x480)' : 'Chưa bật'}</strong>
+                    Webcam: <strong>{cameraReady ? 'Hoạt động (Full HD Max)' : 'Chưa bật'}</strong>
                   </span>
                 </div>
 

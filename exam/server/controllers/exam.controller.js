@@ -45,6 +45,23 @@ exports.startExamAttempt = async (req, res) => {
       [userId, sessionId]
     );
 
+    try {
+      const io = req.app.get('io');
+      if (io && attempt) {
+        io.to('TEACHERS').emit('teacher:attempt_updated', {
+          attemptId: attempt.id,
+          studentCode: req.user?.username,
+          fullName: req.user?.full_name || req.user?.username,
+          sessionCode: sessionCode || null,
+          status: attempt.status || 'IN_PROGRESS',
+          totalScore: attempt.total_score ?? null,
+          timestamp: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore socket notify error
+    }
+
     // 2. Lấy cấu hình số câu hỏi của đề thi và danh sách câu hỏi/đáp án (luôn đảo thứ tự câu & đáp án)
     const [[examMeta]] = await pool.query(
       `SELECT e.total_questions
@@ -256,6 +273,31 @@ exports.submitExam = async (req, res) => {
       [score, attemptId]
     );
 
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        const [[sesRow]] = await pool.query(
+          `SELECT es.session_code, u.username AS student_code, u.full_name
+           FROM exam_attempts ea
+           JOIN exam_sessions es ON ea.session_id = es.id
+           JOIN users u ON ea.user_id = u.id
+           WHERE ea.id = ? LIMIT 1`,
+          [attemptId]
+        );
+        io.to('TEACHERS').emit('teacher:attempt_updated', {
+          attemptId,
+          studentCode: sesRow?.student_code || req.user?.username,
+          fullName: sesRow?.full_name || req.user?.full_name || req.user?.username,
+          sessionCode: sesRow?.session_code || null,
+          status: 'SUBMITTED',
+          totalScore: score,
+          timestamp: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore socket notify error
+    }
+
     return res.json({
       message: 'Nộp bài thành công! Điểm số đã được chấm tại Backend.',
       attemptId,
@@ -286,8 +328,25 @@ exports.submitExam = async (req, res) => {
       attempt.total_questions = totalQuestions;
       attempt.correct_count = correctCount;
       attempt.status = 'SUBMITTED';
-      attempt.status_label = 'Đã hoàn thành';
+      attempt.status_label = 'Đã nộp bài';
       attempt.passed = score >= 5.0;
+    }
+
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        io.to('TEACHERS').emit('teacher:attempt_updated', {
+          attemptId: attempt?.id || attemptId,
+          studentCode: req.user?.username || attempt?.student_code,
+          fullName: req.user?.full_name || attempt?.full_name || req.user?.username,
+          sessionCode: attempt?.session_code || fallbackStore.session?.session_code || null,
+          status: 'SUBMITTED',
+          totalScore: score,
+          timestamp: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore socket notify error
     }
 
     return res.json({
@@ -327,7 +386,14 @@ exports.getStudentAttempts = async (req, res) => {
         ...r,
         id: r.attempt_id,
         passed: Number(r.total_score) >= Number(r.passing_score || 5.0),
-        status_label: r.status === 'SUBMITTED' ? 'Đã hoàn thành' : r.status === 'IN_PROGRESS' ? 'Đang làm bài' : r.status
+        status_label:
+          r.status === 'FORCE_SUBMITTED'
+            ? 'Bị thu bài'
+            : r.status === 'SUBMITTED'
+              ? 'Đã nộp bài'
+              : r.status === 'IN_PROGRESS'
+                ? 'Đang làm bài'
+                : r.status
       }));
     } catch {
       attempts = (fallbackStore.attempts || [])
@@ -335,7 +401,12 @@ exports.getStudentAttempts = async (req, res) => {
         .map((a) => ({
           ...a,
           attempt_id: a.id,
-          status_label: a.status === 'SUBMITTED' ? 'Đã hoàn thành' : 'Đang làm bài',
+          status_label:
+            a.status === 'FORCE_SUBMITTED'
+              ? 'Bị thu bài'
+              : a.status === 'SUBMITTED'
+                ? 'Đã nộp bài'
+                : 'Đang làm bài',
           passed: Number(a.total_score) >= 5.0
         }));
     }
